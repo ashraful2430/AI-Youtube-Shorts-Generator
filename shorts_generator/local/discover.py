@@ -7,10 +7,10 @@ Pipeline, all resumable (every step caches to disk with atomic writes):
                  + per-2-second frame motion/brightness (tiny grey frames).
   4. windows   — Gemini reads 20-min windows (transcript + signal summary) and
                  proposes 0-4 genuine moments each, with sub-scores.
-  5. shortlist — dedupe, rank by text scores + local visual penalties.
+  5. shortlist — dedupe, rank by existing editorial scores; local observations are advisory.
   6. raw clips — download only the shortlisted ranges at 1080p (or cut local).
   7. visual    — Gemini looks at 6 frames per raw clip and scores the gameplay;
-                 OpenCV checks a face is inside the campaign facecam box.
+                 OpenCV records low-resolution luma and sharpness observations.
   8. rank      — explainable rubric, threshold, manifest + review.html.
 
 Cached analysis lives in work/runs/<run_id>/analysis;
@@ -19,6 +19,7 @@ everything a run creates lives in work/runs/<run_id>/ (deleted with the run).
 import hashlib
 import html
 import json
+import math
 import os
 import tempfile
 import re
@@ -231,9 +232,11 @@ Below is one window of the transcript (absolute times, h:mm:ss) and a 30-second 
 
 Find ONLY genuinely entertaining, self-contained moments (0-4). Good: clutch plays, fights, deaths,
 escapes, funny fails, big surprised/angry/laughing reactions WITH a visible cause, strong opinions
-with a punchline. Bad: routine chat, reading donations, menus/inventory/loadout, loading, silence,
-reactions with no understandable cause. Loudness alone is not quality. Return [] if nothing is good.
-Each moment: 15-75 s, start a little before the setup, end right after the payoff.
+with a punchline. Silence is not failure: visual suspense, timing and gameplay can carry a story.
+Signals alone cannot prove an event or a payoff. For transcript-free windows propose only
+tentative visual-review candidates around signal changes; do not invent dialogue or events.
+Loudness, fast motion and generic reactions alone are not quality. Return [] if nothing warrants review.
+Keep the setup through the complete payoff and ending; let the story determine duration.
 
 JSON only:
 {{"moments": [{{"start": seconds, "end": seconds, "title": "...", "hook": "exact quote or on-screen event to open with",
@@ -267,10 +270,7 @@ def window_candidates(chunks: List[Dict], tr: Dict, cache_dir: str, rng: Tuple[f
         path = os.path.join(cache_dir, f"window_{int(w0):06d}_{key}.json")
         data = read_json(path)
         if data is None:
-            if not lines:
-                data = {"moments": []}
-            else:
-                data = llm(WINDOW_PROMPT.format(kind=kind, signals="\n".join(sig), transcript=transcript))
+            data = llm(WINDOW_PROMPT.format(kind=kind, signals="\n".join(sig), transcript=transcript or "UNKNOWN: no speech detected; visual review required"))
             write_json(path, data)
             print(f"[window {i}/{len(starts)}] {hms(w0)}–{hms(w1)}: {len(data.get('moments', []))} moments", flush=True)
         studio.progress("analysis windows", i, len(starts))
@@ -316,17 +316,41 @@ def cut_raw(src_info: Dict, a: float, b: float, out: str, height: int = 720) -> 
     return out
 
 
-def grab_frames(path: str, n: int = 6, width: int = 512) -> List[bytes]:
+def sample_times(duration: float, n: int = 6) -> List[float]:
+    """Keep the same frame budget, including frame zero, opening progression and ending."""
+    if not math.isfinite(duration) or duration <= 0 or n <= 0:
+        return []
+    end = max(0.0, duration - min(0.1, duration / 10))
+    opening = min(2.0, end / 2)
+    times = [0.0, opening / 2, opening]
+    times += [opening + (end - opening) * i / (n - 3) for i in range(1, n - 2)] if n > 3 else []
+    return sorted(set(times[:n]))
+
+
+def frame_observation(jpg: bytes) -> Dict:
+    """Measurements only; no calibrated blur/darkness thresholds or quality verdict."""
+    import cv2
+    gray = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        return {"status": "UNKNOWN"}
+    gray = cv2.resize(gray, (160, 90))
+    return {"mean_luma": round(float(gray.mean()), 2),
+            "laplacian_variance": round(float(cv2.Laplacian(gray, cv2.CV_64F).var()), 2),
+            "status": "ADVISORY: sampled frames only; not a visibility or blur verdict"}
+
+
+def grab_frames(path: str, n: int = 6, width: int = 512, observations: Optional[list] = None) -> List[bytes]:
     dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
                                capture_output=True, text=True).stdout.strip() or 0)
     frames = []
-    for k in range(n):
-        t = dur * (k + 0.5) / n
-        jpg = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", path, "-frames:v", "1",
+    for t in sample_times(dur, n):
+        jpg = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", f"{t:.6f}", "-i", path, "-frames:v", "1",
                               "-vf", f"scale={width}:-2", "-f", "image2", "-c:v", "mjpeg", "-q:v", "4", "-"],
                              capture_output=True).stdout
         if jpg:
             frames.append(jpg)
+            if observations is not None:
+                observations.append({"clip_seconds": t, **frame_observation(jpg)})
     return frames
 
 
@@ -348,15 +372,30 @@ def box_for_corner(box, corner: Optional[str]) -> Optional[List[float]]:
 
 
 VISUAL_PROMPT = """You are checking shortlisted livestream clips before they are edited into Shorts.
-For each clip you get 6 frames in time order (labelled CLIP <id>) plus what the streamer says.
+For each clip you get up to 6 frames in time order, with exact source timestamps, plus dialogue.
+The opening includes frame zero and progression within two seconds. Missing frames are missing evidence.
 Judge ONLY what is visible. JSON only:
 {{"clips": [{{"id": <id>, "visible": "what is on screen", "activity": "combat|driving|exploring|looting|menu|inventory|loading|just_chatting|other",
   "gameplay_action": 0-10, "visual_quality": 0-10, "facecam_visible": true/false,
   "facecam_corner": "bottom-left|bottom-right|top-left|top-right|full_screen|none",
   "cause_visible": true/false, "third_party_media": true/false,
-  "verdict": "keep|reject", "reason": "one sentence"}}]}}
+  "verdict": "keep|reject|review", "reason": "one sentence",
+  "story_review": {{"opening": {{"status": "PASS|FAIL|UNKNOWN", "source_seconds": 0, "evidence": "specific observation"}},
+    "context": {{}}, "premise": {{}}, "escalation": {{}}, "reaction": {{}}, "payoff": {{}}, "ending": {{}},
+    "hook_truthfulness": {{}}, "hook_restraint": {{}}}},
+  "shareability": ["timestamped humour, surprise, curiosity, relatability, unusual gameplay or emotional payoff"],
+  "original_contribution": "specific editorial opportunity; never a monetisation or originality eligibility claim",
+  "visual_advisories": ["timestamped subject visibility, darkness, blur, repetition, crop/facecam and text readability concerns"]}}]}}
+Every story_review field uses the opening field's shape and original source seconds.
+PASS and FAIL both need specific timestamped evidence; use UNKNOWN when sparse frames cannot establish it.
+Assess first-frame context, action/curiosity/tension and progression. Does hook text match footage,
+or spoil the outcome? Check standalone premise, escalation, meaningful reaction, understandable payoff
+and complete ending. Silent gameplay, understated reactions, intentional stills and dark scenes are
+not inherently failures. Do not overvalue shouting or fast movement. Sparse frames cannot prove freezing.
+Caption/crop readability in a future export is UNKNOWN. Preserve campaign-required disclosures;
+this source review cannot verify final advertising compliance. Recommend truthful, rule-compliant edits only.
 third_party_media = the streamer is watching/reacting to someone else's video, clip, song or beat on screen.
-Reject clips that are mostly menus/inventory/loading/idle, or whose reaction has no visible or spoken cause.
+Reject only confirmed editorial failures; uncertainty requires review, not an invented PASS or FAIL.
 
 {clips}"""
 
@@ -364,10 +403,39 @@ Reject clips that are mostly menus/inventory/loading/idle, or whose reaction has
 def visual_check(batch: List[Dict]) -> Dict[int, Dict]:
     images, desc = [], []
     for c in batch:
-        desc.append(f"CLIP {c['id']}: title={c['title']!r}; transcript excerpt: {c['excerpt'][:600]!r}")
+        times = [c['clip_start'] + o['clip_seconds'] for o in c.get('frame_observations', [])]
+        desc.append(f"CLIP {c['id']}: {len(c['_frames'])} frames; source seconds={times}; title={c['title']!r}; hook={c.get('hook')!r}; transcript excerpt: {c['excerpt'][:600]!r}")
         images += c["_frames"]
     data = llm(VISUAL_PROMPT.format(clips="\n".join(desc)), images)
     return {int(v["id"]): v for v in data.get("clips", []) if "id" in v}
+
+
+STORY_CHECKS = ("opening", "context", "premise", "escalation", "reaction", "payoff", "ending", "hook_truthfulness", "hook_restraint")
+
+
+def story_status(c: Dict) -> Tuple[str, List[str]]:
+    review = (c.get("visual") or {}).get("story_review") or {}
+    failed, unknown = [], []
+    samples = [o.get("clip_seconds") for o in c.get("frame_observations", [])]
+    if (len(samples) < 3 or samples[0] != 0
+            or any(type(t) not in (int, float) or not math.isfinite(t) or t < 0 for t in samples)
+            or samples[2] > 2):
+        unknown.append("opening frame coverage")
+    for key in STORY_CHECKS:
+        item = review.get(key, {}) if isinstance(review, dict) else {}
+        if not isinstance(item, dict):
+            item = {}
+        t, evidence = item.get("source_seconds"), item.get("evidence")
+        valid = (type(t) in (int, float) and math.isfinite(t)
+                 and c["clip_start"] <= t < c["clip_end"]
+                 and isinstance(evidence, str) and bool(evidence.strip()))
+        if not valid or item.get("status") not in ("PASS", "FAIL"):
+            unknown.append(key)
+        elif item["status"] == "FAIL":
+            failed.append(key)
+    notes = (["Confirmed editorial concern: " + ", ".join(failed)] if failed else [])
+    notes += ["Insufficient editorial evidence: " + ", ".join(unknown)] if unknown else []
+    return ("FAIL" if failed else "UNKNOWN" if unknown else "PASS"), notes
 
 
 # ---------------------------------------------------------------- 8. rank
@@ -381,9 +449,9 @@ def score(c: Dict, require_facecam: bool, no_third_party: bool = False) -> Tuple
                  + 0.20 * gameplay + 0.15 * vq)
     notes, lv = [], c["local_visual"]
     if lv["static_ratio"] > 0.6:
-        base -= 10; notes.append("mostly static footage (-10)")
+        notes.append("advisory: low sampled motion; inspect intentional stills versus frozen gameplay")
     if lv["black_ratio"] > 0.2:
-        base -= 10; notes.append("black/loading frames (-10)")
+        notes.append("advisory: dark sampled frames; inspect subject visibility")
     if v.get("activity") in ("menu", "inventory", "loading"):
         base -= 15; notes.append(f"{v['activity']} screen (-15)")
     if v.get("cause_visible") is False:
@@ -411,6 +479,7 @@ def write_gallery(run_dir: str, run: Dict, cands: List[Dict]) -> str:
 <p><i>Hook:</i> {html.escape(str(c.get('hook', '')))}</p><p>{html.escape(str(c.get('description', '')))}</p>
 <p><i>Why:</i> {html.escape(str(c.get('why', '')))}</p>
 <p class="sub"><b>Campaign preflight:</b> NEEDS MANUAL REVIEW. Discovery footage is for editorial review.</p>
+<p class="sub"><b>Editorial evidence:</b> {html.escape(c.get('editorial_status', 'UNKNOWN'))} (model assessment; director review required)</p>
 <p class="sub"><b>Editing approach:</b> {("Keep the setup and payoff together. Use preceding footage for the disclosure and retain original speech." if status == "candidate" else "Hold for editorial review before editing.")}</p>
 <p class="sub">hook {c.get('hook_score')} · reaction {c.get('reaction_score')} · payoff {c.get('payoff_score')} ·
 gameplay {c['gameplay_score']} · visual {c['visual_score']} · facecam {(c.get('visual') or {}).get('facecam_corner', 'unchecked')} · confidence {c.get('confidence')}</p>
@@ -501,11 +570,15 @@ def discover(src: str, top: int, campaign: Dict, rng: Optional[Tuple[float, floa
         print(f"[raw {i}/{len(shortlist)}] {hms(a)}–{hms(b)} {c['title']}", flush=True)
         cut_raw(info, a, b, c["raw_clip"])
         studio.progress("candidate previews", i, len(shortlist))
-        c["_frames"] = grab_frames(c["raw_clip"])
+        c["frame_observations"] = []
+        c["_frames"] = grab_frames(c["raw_clip"], observations=c["frame_observations"])
         c["thumb"] = os.path.join(run_dir, "thumbs", f"c{i:02d}.jpg")
         os.makedirs(os.path.dirname(c["thumb"]), exist_ok=True)
-        with open(c["thumb"], "wb") as f:
-            f.write(c["_frames"][len(c["_frames"]) // 2])
+        if c["_frames"]:
+            with open(c["thumb"], "wb") as f:
+                f.write(c["_frames"][len(c["_frames"]) // 2])
+        else:
+            c["thumb"] = None
         c["excerpt"] = " ".join(x["t"] for x in segs if a <= x["s"] < b)
 
     vis_path = os.path.join(run_dir, "visual.json")
@@ -526,7 +599,9 @@ def discover(src: str, top: int, campaign: Dict, rng: Optional[Tuple[float, floa
         c["overall"], c["notes"] = score(c, bool(campaign.get("require_facecam")), bool(campaign.get("no_third_party_media")))
         c["gameplay_score"] = (c["visual"] or {}).get("gameplay_action", c.get("gameplay_guess"))
         c["visual_score"] = (c["visual"] or {}).get("visual_quality")
-        rejected = c["overall"] < min_score or (c["visual"] or {}).get("verdict") == "reject"
+        c["editorial_status"], editorial_notes = story_status(c)
+        c["notes"] += editorial_notes
+        rejected = c["overall"] < min_score or c["editorial_status"] == "FAIL"
         c["status"] = "rejected" if rejected else "candidate"
         c.update(source_url=info["url"], start_hms=hms(c["start"]), end_hms=hms(c["end"]),
                  duration=round(c["end"] - c["start"], 1))

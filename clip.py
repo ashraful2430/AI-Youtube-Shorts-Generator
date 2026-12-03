@@ -19,11 +19,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.getenv("CLIP_ROOT", r"D:\GTA-VI-Clipping")
 RUNS = os.path.join(ROOT, "work", "runs")
 from publishing import register
+from compliance import production_blockers
+from pathlib import Path
 from shorts_generator.local import studio_events as studio
 from shorts_generator.local import runs as run_roots
 
 
 def load_campaign(name: str) -> dict:
+    if why := production_blockers(name.lower(), Path(ROOT)):
+        sys.exit("; ".join(why))
     path = os.path.join(HERE, "campaigns", f"{name.lower()}.json")
     if not os.path.exists(path):
         sys.exit(f"Unknown campaign {name!r}: create {path} (copy campaigns/skiimasktimmy.json)")

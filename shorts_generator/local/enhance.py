@@ -8,8 +8,8 @@ An edit plan is a small JSON file (source times in seconds):
       "verdict": {"score": 6, "has_payoff": true, "notes": "..."},
       "hook_text": "WHY IS ANIME SO COMPLICATED?",   # optional; must reflect the footage
       "segments": [                           # played in this order
-        {"start": 579.0, "end": 583.3, "role": "hook"},
-        {"start": 569.1, "end": 597.0, "role": "story", "tighten": true}
+        {"start": 569.1, "end": 573.3, "role": "hook"},
+        {"start": 573.3, "end": 597.0, "role": "story"}
       ],
       "keywords": ["complicated", "50 kids"],  # words that get the accent colour
       "zooms": [{"at": 585.2, "amount": 1.18, "hold": 0.9, "impact": true}],
@@ -20,9 +20,8 @@ An edit plan is a small JSON file (source times in seconds):
 `make_auto_plan` asks Gemini to fill one in from word timestamps (it only
 picks word *indices*, so it can't invent dialogue or times). The renderer:
 
-  * cuts the segments, removing dead air inside "tighten" segments (pauses
-    longer than max_gap between words) and alternating a slight zoom on each
-    jump cut so it reads as an edit, not a glitch;
+  * preserves speech gaps unless exact reviewed_cuts include reviewer and evidence;
+    silence alone never establishes that footage is expendable;
   * keeps the split layout (facecam top / official overlay / gameplay) and the
     full-camera scene handling from clipper.py;
   * burns word-by-word ASS captions (active word pops, keywords coloured);
@@ -65,8 +64,9 @@ def _norm(word: str) -> str:
 
 
 def build_pieces(plan: Dict, words: List[Dict]) -> List[Dict]:
-    """Expand plan segments into contiguous source pieces, removing dead air."""
+    """Build unique source intervals; only explicit human-reviewed cuts remove gaps."""
     pieces: List[Dict] = []
+    used = []
     for si, seg in enumerate(plan["segments"]):
         if "freeze" in seg:  # hold one source frame (pattern interrupt / callout), silent
             t = float(seg["freeze"])
@@ -75,21 +75,33 @@ def build_pieces(plan: Dict, words: List[Dict]) -> List[Dict]:
             continue
         speed = float(seg.get("speed", 1.0))
         mute = bool(seg.get("mute", speed != 1.0))  # slowed replays lose their (chipmunk/slurred) audio
-        max_gap = float(seg.get("max_gap", plan.get("max_gap", 0.55)))
         a, b = float(seg["start"]), float(seg["end"])
+        if not all(math.isfinite(x) for x in (a, b, speed)) or not 0 <= a < b or speed <= 0:
+            raise ValueError("Invalid source interval or speed")
+        if any(max(a, x) < min(b, y) for x, y in used):
+            raise ValueError("Hook/story source intervals overlap; choose unique footage")
+        if used and a < used[-1][1]:
+            review = plan.get("sequence_review", {})
+            if (review.get("campaign_allows_reordering") is not True
+                    or not all(isinstance(review.get(k), str) and review[k].strip() for k in ("reviewer", "evidence", "editorial_cue"))):
+                raise ValueError("Backward source jump requires reviewed campaign permission and an editorial cue")
+        used.append((a, b))
         cuts = [(a, b)]
-        if seg.get("tighten"):
-            inside = [w for w in words if w["start"] >= a - 0.05 and w["end"] <= b + 0.05]
-            cuts, cur = [], a
-            for w0, w1 in zip(inside, inside[1:]):
-                if w1["start"] - w0["end"] > max_gap:
-                    cut_a, cut_b = w0["end"] + 0.18, w1["start"] - 0.10
-                    if cut_b - cut_a > 0.25:
-                        cuts.append((cur, cut_a))
-                        cur = cut_b
+        cur = a
+        for cut in seg.get("reviewed_cuts", []):
+            ca, cb = float(cut["start"]), float(cut["end"])
+            if (not cur <= ca < cb <= b or seg.get("role") == "disclosure"
+                    or not all(isinstance(cut.get(k), str) and cut[k].strip() for k in ("reviewer", "evidence"))
+                    or any(max(ca, x) < min(cb, y) for x, y in plan.get("protected_intervals", []))):
+                raise ValueError("Invalid cut review or cut intersects protected/disclosure footage")
+            if cur == a:
+                cuts = []
+            cuts.append((cur, ca))
+            cur = cb
+        if seg.get("reviewed_cuts"):
             cuts.append((cur, b))
         for j, (pa, pb) in enumerate(cuts):
-            if pb - pa > 0.15:
+            if pb > pa:
                 pieces.append({"a": pa, "b": pb, "seg": si, "role": seg.get("role", ""), "first_of_seg": j == 0,
                                "speed": speed, "mute": mute, "len": (pb - pa) / speed})
     t = 0.0
@@ -558,9 +570,13 @@ def render_plan(plan: Dict, out_path: str, overlay: Optional[str] = None) -> Dic
 
 AUTO_PLAN_PROMPT = """You are editing a vertical Short from a gaming livestream clip.
 Below are the streamer's spoken words with index and time (seconds). Pick an edit that a
-viewer would watch to the end: a HOOK (strongest genuine line/reaction, 1-5 s) shown first,
-then the STORY in chronological order (setup → payoff), cutting rambling, repetition and
-off-topic chatter. Target 20-40 s total, never pad. Only use the words given; do not invent.
+viewer can understand on its own. Preserve setup, progression, meaningful reaction, payoff
+and a complete ending. Prefer chronological action or curiosity to a teaser that spoils the result.
+Use a hook only if it precedes and does not overlap the story. Never repeat source footage.
+Do not infer dead footage from silence or force a fixed duration. Word timestamps alone cannot
+verify gameplay, comedic timing or visual payoff. Keep uncertain footage for human review.
+Only use the words given; do not invent. Keep mandatory advertising disclosures intact;
+this proposal cannot verify campaign rules or final-export disclosure compliance.
 
 Respond with JSON only:
 {{"verdict": {{"score": 1-10, "has_payoff": true/false, "notes": "one honest sentence about whether this is a good Short"}},
@@ -582,7 +598,9 @@ def make_auto_plan(source: str, start: float, end: float, pad: float = 8.0) -> D
     w0, w1 = max(0.0, start - pad), end + pad
     words = word_transcript(source, w0, w1)
     if not words:
-        raise RuntimeError("no speech found in the window")
+        return {"source": source, "window": [w0, w1],
+                "segments": [{"start": start, "end": end, "role": "story"}],
+                "verdict": {"status": "UNKNOWN", "notes": "No speech detected; retain visual story for human review"}}
     listing = "\n".join(f"{i}: {w['start'] - w0:.2f} {w['word']}" for i, w in enumerate(words))
     raw = call_local_llm(AUTO_PLAN_PROMPT.format(words=listing))
     data = _parse_json_loose(raw)
@@ -592,7 +610,7 @@ def make_auto_plan(source: str, start: float, end: float, pad: float = 8.0) -> D
 
     def rng(pair) -> Tuple[float, float]:
         i, j = sorted((idx(pair[0]), idx(pair[1])))
-        return round(words[i]["start"] - 0.12, 2), round(words[j]["end"] + 0.3, 2)
+        return max(w0, round(words[i]["start"] - 0.12, 2)), min(w1, round(words[j]["end"] + 0.3, 2))
 
     segments = []
     if data.get("hook"):
@@ -605,11 +623,19 @@ def make_auto_plan(source: str, start: float, end: float, pad: float = 8.0) -> D
         else:
             story.append(list(pair))
     for a, b in story:
-        segments.append({"start": a, "end": b, "role": "story", "tighten": True})
+        segments.append({"start": a, "end": b, "role": "story"})
+    advisories = ["Transcript-only proposal: human review must verify visual context, timing, payoff and campaign rules. Speech gaps retained."]
+    if segments and segments[0]["role"] == "hook" and story and segments[0]["end"] > story[0][0]:
+        segments.pop(0)
+        advisories.append("Teaser omitted: overlaps or reverses story sequence; review a truthful chronological opening.")
+    if not story:
+        segments = [{"start": start, "end": end, "role": "story"}]
+        advisories.append("No complete story proposed; original interval retained for review.")
     return {
         "source": source,
         "window": [round(w0, 2), round(w1, 2)],
-        "verdict": data.get("verdict", {}),
+        "verdict": {**data.get("verdict", {}), "status": "UNKNOWN"},
+        "pacing_advisories": advisories,
         "hook_text": str(data.get("hook_text") or "")[:60],
         "segments": segments,
         "keywords": [words[idx(i)]["word"] for i in data.get("keywords", [])],

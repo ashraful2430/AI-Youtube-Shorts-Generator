@@ -62,6 +62,16 @@ def register(parser, root, run_dir, read):
             def pending(record):
                 return not complete(record)
 
+            def verify_record(run_id, record):
+                folder = run_folder(root, run_dir(run_id))
+                src = inside(folder, folder / "polished" / record.get("approved_version", record["name"].split("__", 1)[-1]))
+                dst = inside(UPLOAD, UPLOAD / record["name"])
+                if digest(src) != record["sha256"] or digest(dst) != record["sha256"]:
+                    raise ValueError("Approved export changed; approval is no longer valid")
+                status, reason = evaluate(folder, record["campaign"], src, record["platforms"], record["sha256"], root=root)
+                if status != "PASS":
+                    raise ValueError(f"Compliance {status}: {reason}")
+
             def cleanup_files():
                 eligible, retained = [], []
 
@@ -105,6 +115,11 @@ def register(parser, root, run_dir, read):
                     for (run, cid), r in records().items():
                         remaining = sorted(set(r["platforms"]) - r["uploads"].keys())
                         if pending(r) and (UPLOAD / r["name"]).is_file():
+                            try:
+                                verify_record(run, r)
+                            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                                print(f"{run} #{cid}: BLOCKED - {exc}")
+                                continue
                             print(f"{run} #{cid}: {UPLOAD / r['name']} | remaining: {', '.join(remaining) or 'none'}"
                                   f" | campaign pending: {r['submission_required'] and not r['campaign_submitted']}")
                     return
@@ -160,7 +175,7 @@ def register(parser, root, run_dir, read):
                         or not a.file.lower().endswith(".mp4")):
                     raise ValueError("Use the exact MP4 filename for this candidate")
                 src = inside(folder, folder / "polished" / a.file)
-                status, reason = evaluate(folder, run["campaign"], src, a.platform, digest(src))
+                status, reason = evaluate(folder, run["campaign"], src, a.platform, digest(src), root=root)
                 print(f"{status}: {reason}")
                 if status != "PASS":
                     raise SystemExit(1)
@@ -170,6 +185,8 @@ def register(parser, root, run_dir, read):
             if a.cmd == "approve":
                 if not any(c["id"] == a.candidate and c["status"] == "candidate" for c in candidates):
                     raise ValueError("Candidate must be retained for review")
+                if next(c for c in candidates if c["id"] == a.candidate).get("blockers"):
+                    raise ValueError("Candidate has unresolved mandatory blockers")
                 if (Path(a.file).name != a.file or not a.file.startswith(f"c{a.candidate:02d}_")
                         or not a.file.lower().endswith(".mp4") or "incomplete" in a.file.lower()):
                     raise ValueError("Use the exact finished MP4 filename for this candidate")
@@ -177,7 +194,7 @@ def register(parser, root, run_dir, read):
                 if not src.is_file():
                     raise ValueError(f"Draft is missing: {src}")
                 sha = digest(src)
-                status, reason = evaluate(folder, run["campaign"], src, a.platform, sha)
+                status, reason = evaluate(folder, run["campaign"], src, a.platform, sha, root=root)
                 if status != "PASS":
                     raise ValueError(f"Compliance {status}: {reason}")
                 name = a.upload_name or f"{a.run}__{src.name}"
@@ -219,6 +236,7 @@ def register(parser, root, run_dir, read):
 
             if not current:
                 raise ValueError("Approve an exact version before recording uploads")
+            verify_record(a.run, current)
             if a.cmd == "uploaded":
                 url = urlsplit(a.url)
                 if a.platform not in current["platforms"] or url.scheme != "https" or not url.hostname:

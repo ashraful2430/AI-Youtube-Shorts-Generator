@@ -10,12 +10,21 @@ import time
 import threading
 from urllib.parse import quote, unquote, urlsplit
 import webbrowser
+import sys
+import secrets
+import command_center
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared-tools" / "clipkit"))
+from campaign import mandatory_gate
 
 from shorts_generator.local import runs
 
 ROOT = Path(os.environ.get("CLIP_ROOT", Path(__file__).resolve().parent.parent))
 RUNS = ROOT / "work" / "runs"
 UI = Path(__file__).resolve().parent / "studio.html"
+APP_DIR = (Path(__file__).resolve().parent / "web" / "dist").resolve()
+APP_INDEX = APP_DIR / "index.html"
+APP_ASSET_NAME = re.compile(r"^[\w.-]+\.(?:js|css|svg)$")
+SESSION = secrets.token_urlsafe(32)
 HOST, PORT = "127.0.0.1", 8765
 MEDIA = {"raw", "director", "polished", "thumbs", "temp", "hq", "input", "analysis"}
 MEDIA_EXT = {".mp4", ".webm", ".jpg", ".jpeg", ".png", ".wav", ".mp3"}
@@ -65,6 +74,12 @@ DECISIONS = {"keep_original", "prefer_v2", "reject_v2"}
 def open_folder(body):
     """Open a campaign's Review or Approved folder in Explorer. Only the two folders named in that campaign's config."""
     cfg = campaign_cfg(body.get("campaign"))
+    if body.get("which") == "campaign" and cfg:
+        folder = (CAMPAIGNS / cfg['id']).resolve()
+        if not folder.is_relative_to(ROOT.resolve()) or not folder.is_dir():
+            return "folder missing"
+        os.startfile(folder)
+        return None
     key = {"review": "review_dir", "approved": "output_dir"}.get(body.get("which"))
     if not cfg or not key or not cfg.get(key):
         return "invalid request"
@@ -103,6 +118,10 @@ def campaigns():
         platforms = [p for p in cfg.get("platforms", []) if p.lower() not in skipped]
         clips = read(c.parent / "clips.json", []) or []
         for k in clips:
+            # Publishing destination and rights are separate from editorial readiness.
+            # Existing campaign cards default to Track A; independent Track B ideas must opt in explicitly.
+            k["publishing_track"] = k.get("publishing_track", cfg.get("default_publishing_track", "PAID_CAMPAIGN"))
+            k["rights_status"] = k.get("rights_status", "UNVERIFIED")
             qa = read(CAMPAIGNS / cid / "logs" / "qa" / f"{k.get('id')}.json", {}) or {}
             k["qa"] = qa.get("auto_result", "NOT RUN")
             # where the file actually is now (a manual move shows up on the next poll), preferring the creator folders
@@ -110,8 +129,13 @@ def campaigns():
             k["url"] = f"/campaign/{cid}/" + quote(here) if here else None
             k["path"] = str(ROOT / here) if here else None
             k["stage"] = clip_stage(k, cid)
-            k["ready"] = (k["stage"] == "Approved — Ready to Upload" and not k.get("blockers") and k.get("qa") == "PASS"
-                          and ((k.get("score") or 0) >= cfg.get("approval_threshold", 8) or k.get("owner_approval")) and not k.get("locked"))
+            k["editorial_ready"] = (k["stage"] == "Approved — Ready to Upload"
+                                    and ((k.get("score") or 0) >= cfg.get("approval_threshold", 8) or k.get("owner_approval")) and not k.get("locked"))
+            blockers = mandatory_gate(cfg, k) if k.get("approved_file") else ["Exact export approval required"]
+            k["campaign_eligibility"] = "USER CHECK REQUIRED: " + "; ".join(blockers) if blockers else "PREFLIGHT PASS"
+            k["ready"] = k["editorial_ready"] and not blockers
+            if blockers and k["stage"] == "Approved \u2014 Ready to Upload":
+                k["stage"] = "Approval requires verification"
         for k in clips:  # V2 <-> original pairing for side-by-side review
             if k.get("v2_of"):
                 o = next((x for x in clips if x.get("id") == k["v2_of"]), {})
@@ -126,7 +150,8 @@ def campaigns():
                             for h in hist]
             folder = ROOT / cfg.get("output_dir" if k.get("approved_file") else "review_dir", "-")
             kits = ["UPLOAD-INFO.txt"] + [f"{name}-KIT.txt" for name in ("YOUTUBE", "TIKTOK", "INSTAGRAM") if any(name.lower() in p.lower() for p in platforms)]
-            k["kit"] = all((folder / f).is_file() for f in kits)
+            kit_roots = (folder, folder / "Publishing Kits")
+            k["kit"] = any(all((root / f).is_file() for f in kits) for root in kit_roots)
             k["missing"] = (["Publication details pending: " + ", ".join(k.get("publication_details_pending", []))] if (k.get("locked") or {}).get("pending_verification") else []) + list(k.get("blockers") or []) + ([f"score {k.get('score')} < {cfg.get('approval_threshold', 8)}"]
                                                          if (k.get("score") or 0) < cfg.get("approval_threshold", 8) and not k.get("owner_approval") else []) +                            ([f"automated QA {k['qa']}"] if k["qa"] != "PASS" else [])
         clips = [k for k in clips if not k.get("v2_of")]  # alternatives live inside their parent card
@@ -145,6 +170,7 @@ def campaigns():
                                  "phrases": cap.get("required_phrases", []), "no_urls": cap.get("forbid_urls", False)},
                     "warnings": cfg.get("rules_manual", []) + cfg.get("pending_posting_process", []), "clips": clips, "counts": counts,
                     "discovered": disc.get("moments", []), "disclosure": cfg.get("disclosure", {}),
+                    "publishing_tracks": cfg.get("publishing_tracks", {}),
                     "runs": [Path(r).name for r in cfg.get("legacy_runs", [])]})
     return out
 
@@ -202,12 +228,13 @@ def assets(run, folders, suffixes):
 
 def jobs():
     entries = []
-    for p in sorted((ROOT / "work" / "studio-jobs").glob("*.json"), key=lambda p: p.name):
+    for p in sorted((ROOT / "work" / "studio-jobs").glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:100]:
         a = read(p)
         if not isinstance(a, dict) or not isinstance(a.get("started"), (int, float)):
             continue
         if a.get("state") == "running" and time.time() - a.get("heartbeat", 0) > 16:
             a["state"] = "interrupted"
+        a['events'] = (a.get('events') or [])[-200:]
         entries.append(a)
     return sorted(entries, key=lambda a: a["started"], reverse=True)
 
@@ -288,7 +315,7 @@ def snapshot(selected):
         (j["run"] for j in running if j.get("run") in selectable), None)
     target = target or (options[0]["id"] if options else None)
     run = run_path(target) if target else None
-    result = {"runs": options, "active": running, "run": None, "campaigns": camp}
+    result = {"runs": options, "active": running, "run": None, "campaigns": camp, "session": SESSION}
     if not run:
         return result
     meta = read(run / "run.json", {}) or {}
@@ -342,8 +369,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Content-Type-Options", "nosniff")
         if path.suffix == ".html":
-            scripts = " 'unsafe-inline'" if path == UI else " 'none'"
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src" + scripts + "; connect-src 'self'; img-src 'self'; media-src 'self'; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
+            scripts = " 'self' 'unsafe-inline'" if path == UI else (" 'self'" if path == APP_INDEX else " 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src" + scripts + "; connect-src 'self'; img-src 'self'; media-src 'self'; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
         if value:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
@@ -360,16 +387,41 @@ class Handler(BaseHTTPRequestHandler):
                 remaining -= len(chunk)
 
     def do_GET(self):
-        if self.headers.get("Host") != f"{HOST}:{PORT}" or self.headers.get("Sec-Fetch-Site") == "cross-site":
+        if (self.headers.get("Host") != f"{HOST}:{PORT}" or self.headers.get("Sec-Fetch-Site") == "cross-site"
+                or self.headers.get('Origin') not in (None, f'http://{HOST}:{PORT}')):
             self.send_error(403)
             return
         url = urlsplit(self.path)
         path = unquote(url.path)
         try:
             if path == "/":
+                self.send_file(APP_INDEX if APP_INDEX.is_file() else UI)
+            elif path == "/legacy":
                 self.send_file(UI)
+            elif path in ('/command-center.js', '/command-center.css'):
+                self.send_file(UI.parent / path.lstrip('/'))
+            elif path.startswith("/app/assets/"):
+                name = path.removeprefix("/app/assets/")
+                asset = (APP_DIR / "assets" / name).resolve()
+                if APP_ASSET_NAME.fullmatch(name) and asset.is_relative_to(APP_DIR) and asset.is_file():
+                    self.send_file(asset)
+                else:
+                    self.send_error(404)
+            elif path in ('/api/command-center', '/api/accounts'):
+                payload = (command_center.account_status() if path == '/api/accounts' else
+                           command_center.snapshot(ROOT, jobs(), [run_path(n) for n in runs.names(ROOT) if run_path(n)]))
+                data = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                if self.command != 'HEAD':
+                    self.wfile.write(data)
             elif path == "/api/studio" or path.startswith("/api/studio/"):
-                data = json.dumps(snapshot(path.removeprefix("/api/studio/") if path != "/api/studio" else None)).encode()
+                payload = command_center.redact(snapshot(path.removeprefix("/api/studio/") if path != "/api/studio" else None))
+                payload['session'] = SESSION
+                data = json.dumps(payload).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Cache-Control", "no-store")
@@ -404,15 +456,22 @@ class Handler(BaseHTTPRequestHandler):
         if (self.headers.get("Host") != f"{HOST}:{PORT}" or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")
                 or self.headers.get("Origin") not in (None, f"http://{HOST}:{PORT}")
                 or urlsplit(self.path).path not in ("/api/edit-request", "/api/replacement-decision", "/api/open-folder")
+                or not secrets.compare_digest(self.headers.get('X-Studio-Session', ''), SESSION)
                 or not self.headers.get("Content-Type", "").startswith("application/json")):
             self.send_error(403)
             return
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.send_error(400)
+            return
         if not 0 < length <= 4096:
             self.send_error(413)
             return
         try:
             body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError('object required')
             route = urlsplit(self.path).path
             error = (replacement_decision(body) if route == "/api/replacement-decision"
                      else open_folder(body) if route == "/api/open-folder" else add_edit_request(body))

@@ -1,0 +1,68 @@
+{
+  "version": "V58-2026-12-02",
+  "status": "NEEDS MANUAL REVIEW",
+  "verified_on": null,
+  "sources": [
+    "campaigns/tyr-gameplay/sources/V58-owner-request.txt",
+    "https://contentrewards.com/c/campaigns/206c3009-e2eb-4e9f-bfc8-9270efdd382c",
+    "https://www.playtyr.com/creators",
+    "https://store.steampowered.com/app/2445260/Tyr/"
+  ],
+  "joined_brief_evidence": "Owner supplied rules in V58 request; original joined reference file not accessed.",
+  "paid_disclosure_required": true,
+  "spoken_disclosure_requirement": "UNVERIFIED: do not inherit SkiiMaskTimmy script or timing",
+  "unverified": [
+    "Joined campaign reference file / official November creator brief and campaign asset-kit mapping not accessed",
+    "Official gameplay/playtest B-roll and style reference missing",
+    "Paid-disclosure format and timing / platform requirements not verified",
+    "Bangladesh payment eligibility and live audience requirements unverified",
+    "Minimum payout threshold and remaining campaign budget unverified for this account",
+    "Public campaign page displays $1 CPM versus supplied $0.50 CPM; supplied $0.50 retained",
+    "Staged two-account comments require review; misleading staged engagement prohibited"
+  ],
+  "supplied_written_requirements": " — CAMPAIGN RULES REGISTRATION\n\nCreate or update the canonical campaign rules file using existing conventions.\n\n### Campaign payout\n\n- CPM: $0.50 per 1,000 eligible views.\n- Maximum payout: $300 per clip.\n- Total campaign budget in supplied brief: $2,100.\n- Minimum engagement rate: 0.8%.\n- Likes must remain visible.\n- Only verified views qualify.\n- Minimum payout threshold: UNVERIFIED.\n- Current remaining budget: UNVERIFIED.\n- Bangladesh payment eligibility: UNVERIFIED.\n- Mandatory Tier 1 audience percentage: NOT SPECIFIED IN SUPPLIED BRIEF; live eligibility remains UNVERIFIED.\n\nDo not use the previously indexed $1 CPM. The supplied official written brief states $0.50.\n\n### Platforms\n\n- YouTube Shorts.\n- Instagram Reels.\n- TikTok.\n\n### Posting accounts\n\nGaming pages are preferred.\n\nExisting Vice City Intel accounts should be used.\n\nCreating a dedicated Tyr account is allowed by the campaign but is not authorized by the owner at this stage.\n\n### Mandatory branding\n\n- Official Tyr logo.\n- Logo visible from the start.\n- Logo remains visible throughout the entire clip.\n- Logo must remain readable.\n- Logo must not obscure important gameplay.\n- Use official supplied branding.\n- Follow the provided style reference.\n\n### Mandatory ending\n\nReadable on-screen CTA:\n\n“Check out Tyr on Steam.”\n\nKeep the CTA brief and avoid obscuring the gameplay payoff.\n\n### Links and promotional disclosure\n\n- Add the official Tyr Steam link to YouTube descriptions.\n- Add Steam profile/bio links where supported and authorized.\n- If a clickable profile link is unavailable, direct viewers to search for Tyr on Steam.\n- Never falsely claim a working bio link exists.\n- Follow the live campaign and platform paid-promotion disclosure requirements.\n- Do not invent a mandatory spoken disclosure format without verifying the current requirements.\n\n### Content requirements\n\n- Use official campaign-supplied Tyr gameplay, B-roll and trailers.\n- Create meaningful original edits.\n- Hook viewers within the first 1–2 seconds.\n- Provide a clear setup and payoff.\n- Maintain readable captions.\n- Maintain clean pacing.\n- Keep important game audio audible.\n- Keep music and sound effects balanced.\n- Ensure all claims match the source footage.\n- Keep likes visible.\n- Maintain at least 0.8% engagement.\n\n### Prohibited content\n\n- Footage from other games.\n- Unmodified trailer reposts.\n- Reuploaded example clips.\n- Stolen clips.\n- Fabricated reactions.\n- Invented gameplay outcomes.\n- Misleading game mechanics or claims.\n- Unsupported product information.\n- Excessive overlays obscuring gameplay.\n- Purchased views.\n- Artificial engagement.\n- Story boosting.\n- Repetitive or near-identical submissions.\n- Unsupported claims about profile links.\n\n### Comment marketing\n\nThe supplied campaign brief requests a two-account question-and-reply strategy.\n\nTreat this as a compliance concern requiring review.\n\nDo not automate or fabricate viewer engagement.\n\nDo not implement misleading staged comments. Prefer transparent promotional comments and genuine viewer interactions. If the campaign requires the staged interaction as a condition of payment, flag it to the owner before publishing.\n\n### Additional information\n\n- Tyr is a multiplayer tank shooter developed by Stoke Games.\n- Pronounced like “tier” or “tear.”\n- Steam Early Access began September 2, 2026, according to the supplied November 2026 creator brief.\n- Describe it as an Early Access game, not an unreleased game.\n- Free-to-play without paid power elements according to the brief.\n- Do not claim there are no purchases whatsoever.\n- Separate Stoke Games creator-program registration is optional according to the supplied campaign rules.\n\n### Campaign support\n\nClipLaunch Discord:\nhttps://discord.gg/cliplaunch\n\nCreator asset contact listed in the brief:\njoey@stoke.games\n\nDiscord contact:\njoeydavidson\n\nPreserve the full supplied campaign rules and distinguish confirmed written requirements from unresolved live eligibility requirements.\n\n",
+  "payout": {
+    "currency": "USD",
+    "per_1k_eligible_views": 0.5,
+    "max_per_clip": 300,
+    "supplied_total_budget": 2100,
+    "min_payout_threshold": null,
+    "remaining_budget": null,
+    "confirmed_earnings": null,
+    "withdrawable_earnings": null
+  },
+  "platforms": [
+    "YouTube Shorts",
+    "Instagram Reels",
+    "TikTok"
+  ],
+  "mandatory_branding": "Official readable Tyr logo from frame zero through final frame; do not obscure important gameplay; follow supplied style reference.",
+  "mandatory_ending": "Check out Tyr on Steam.",
+  "links": "Steam link in YouTube description. Profile/bio links only where supported and separately authorized; otherwise direct viewers to search Tyr on Steam. Never claim unverified bio links.",
+  "prohibited": [
+    "Other games",
+    "Unmodified trailer reposts",
+    "Reuploaded examples or stolen clips",
+    "Fabricated reactions or outcomes",
+    "Misleading mechanics or unsupported product claims",
+    "Obscuring overlays",
+    "Purchased views or artificial engagement",
+    "Story boosting",
+    "Near-identical submissions",
+    "Misleading staged two-account comments"
+  ],
+  "content": "Meaningful original edit, 1-2 second hook, truthful setup/payoff, readable captions, clean pacing, audible important game audio, balanced sound.",
+  "game_facts_from_supplied_brief": {
+    "developer": "Stoke Games",
+    "genre": "multiplayer tank shooter",
+    "pronunciation": "tier / tear",
+    "early_access_date": "2026-09-02",
+    "monetization": "Free-to-play without paid power according to brief; not a claim of no purchases",
+    "creator_program_registration": "Optional per supplied rules"
+  },
+  "support": {
+    "discord": "https://discord.gg/cliplaunch",
+    "asset_contact": "joey@stoke.games",
+    "discord_contact": "joeydavidson"
+  }
+}

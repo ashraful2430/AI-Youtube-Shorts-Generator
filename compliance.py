@@ -1,5 +1,7 @@
 """Fail-closed campaign preflight for upload-folder delivery."""
 import json
+import hashlib
+import re
 from math import isfinite
 from datetime import date
 from pathlib import Path
@@ -11,6 +13,49 @@ CHECKS = (
 )
 MANUAL = "NEEDS MANUAL REVIEW"
 RULES = Path(__file__).parent / "campaigns"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def production_blockers(campaign, root=None):
+    """One lifecycle gate for campaign-aware production and approval paths."""
+    if not isinstance(campaign, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", campaign):
+        return ["Invalid campaign identifier"]
+    path = (root or PROJECT_ROOT) / "campaigns" / campaign / "config" / "campaign.json"
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+        if cfg.get("id") != campaign or cfg.get("status") != "ACTIVE" or cfg.get("production_allowed") is False:
+            return [f"Campaign {campaign} is not authorized for production/approval"]
+    except (OSError, ValueError, AttributeError):
+        return ["Campaign authorization missing or invalid"]
+    return []
+
+
+def qa_status(report, checks=None):
+    """Detections require explicit exact-file review, never a blanket slideshow exemption.
+
+    Reuse audit checks: black_segments/frozen_segments each needs status=PASS and
+    nonempty evidence documenting inspected intervals and why they are intentional.
+    """
+    if str(report.get("auto_result", "")).startswith("FAIL"):
+        return "FAIL", report["auto_result"]
+    auto = report.get("auto", {})
+    failed = [k for k, v in auto.items() if v is False]
+    if failed:
+        return "FAIL", ", ".join(failed)
+    unresolved = []
+    for key in ("black_segments", "frozen_segments"):
+        count = auto.get(key)
+        if type(count) is not int or count < 0:
+            unresolved.append(key + " detection missing")
+        elif count:
+            review = (checks or {}).get(key, {})
+            if review.get("status") == "FAIL":
+                return "FAIL", key
+            if review.get("status") != "PASS" or not isinstance(review.get("evidence"), str) or not review["evidence"].strip():
+                unresolved.append(key + " requires documented playback review")
+    if auto.get("decodes_cleanly") is not True:
+        unresolved.append("decode verification missing")
+    return (MANUAL, ", ".join(unresolved)) if unresolved else ("PASS", "")
 
 
 def disclosure_lead_in(audit, required):
@@ -60,9 +105,22 @@ def reaction_montage_source_map(entries):
     return "PASS", ""
 
 
-def evaluate(folder, campaign, source, platforms, sha):
-    if Path(campaign).name != campaign:
-        return MANUAL, "Invalid campaign identifier."
+def evaluate(folder, campaign, source, platforms, sha, qa=None, root=None):
+    if blockers := production_blockers(campaign, root):
+        return MANUAL, "; ".join(blockers)
+    if not platforms or not isinstance(platforms, (list, tuple, set)) or not set(platforms) <= {"youtube", "instagram", "tiktok"}:
+        return MANUAL, "Explicit supported intended platforms required."
+    cfg = json.loads(((root or PROJECT_ROOT) / "campaigns" / campaign / "config/campaign.json").read_text(encoding="utf-8-sig"))
+    if cfg.get("blockers"):
+        return MANUAL, "Unresolved campaign blockers: " + "; ".join(map(str, cfg["blockers"]))
+    names = {"youtube": "youtube", "youtube shorts": "youtube", "instagram": "instagram", "instagram reels": "instagram", "tiktok": "tiktok"}
+    skipped = {p.lower() for p in cfg.get("skipped_platforms", [])}
+    allowed = {names.get(p.lower()) for p in cfg.get("platforms", []) if p.lower() not in skipped}
+    if None in allowed or not set(platforms) <= allowed:
+        return MANUAL, "Requested platforms are not verified in the campaign configuration."
+    with Path(source).open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != sha:
+            return "FAIL", "Export hash mismatch."
     rules_path = RULES / f"{campaign}.rules.json"
     audit_path = folder / "compliance" / f"{source.stem}.json"
     if not rules_path.is_file() or not audit_path.is_file():
@@ -70,10 +128,12 @@ def evaluate(folder, campaign, source, platforms, sha):
     rules = json.loads(rules_path.read_text(encoding="utf-8-sig"))
     audit = json.loads(audit_path.read_text(encoding="utf-8-sig"))
     if (audit.get("sha256", "").lower() != sha.lower() or audit.get("campaign") != campaign
-            or audit.get("rules_version") != rules.get("version")
+            or not rules.get("version") or audit.get("rules_version") != rules.get("version")
             or not set(platforms) <= set(audit.get("platforms", []))):
         return MANUAL, "Checklist does not cover this exact export, rules version, or platforms."
     required = rules.get("paid_disclosure_required")
+    if type(required) is not bool or audit.get("paid_disclosure_required") is not required:
+        return MANUAL, "Resolve the campaign's advertising disclosure requirement."
     status, reason = disclosure_lead_in(audit, required)
     if status == "FAIL":
         return status, reason
@@ -86,17 +146,28 @@ def evaluate(folder, campaign, source, platforms, sha):
             status, reason = map_status, map_reason
 
     checks = audit.get("checks", {})
+    if not isinstance(checks, dict):
+        return MANUAL, "Invalid compliance checklist."
+    if qa is not None:
+        if qa.get("sha256") != sha or qa.get("campaign") != campaign:
+            return MANUAL, "QA does not cover this exact export and campaign."
+        technical_status, technical_reason = qa_status(qa, checks)
+        if technical_status != "PASS":
+            return technical_status, technical_reason
     failed, unresolved = [], []
-    for check in CHECKS:
+    for check in dict.fromkeys((*CHECKS, *checks)):
         result = checks.get(check, {})
+        if not isinstance(result, dict):
+            unresolved.append(check)
+            continue
         if result.get("status") == "FAIL":
             failed.append(check)
-        elif result.get("status") != "PASS" or not result.get("evidence"):
+        elif result.get("status") != "PASS" or not isinstance(result.get("evidence"), str) or not result["evidence"].strip():
             unresolved.append(check)
     if failed:
         return "FAIL", ", ".join(failed)
     if (rules.get("status") != "PASS" or rules.get("verified_on") != date.today().isoformat()
-            or not rules.get("sources")):
+            or not rules.get("sources") or rules.get("unverified")):
         return MANUAL, "Confirm complete campaign rules and current official terms today."
     if status != "PASS":
         unresolved.append(reason)
