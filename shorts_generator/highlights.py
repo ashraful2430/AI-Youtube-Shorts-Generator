@@ -68,13 +68,14 @@ GPT_CALL_TIMEOUT_SECONDS = 300  # cap LLM polls at 5 min — a wedged call shoul
 MAX_HIGHLIGHT_API_ATTEMPTS = 3
 
 
-def call_muapi_llm(prompt: str) -> str:
+def call_muapi_llm(prompt: str, *, campaign: Optional[str] = None) -> str:
     """Default LLM backend: MuAPI gpt-5-mini."""
     result = muapi.run(
         "gpt-5-mini",
         {"prompt": prompt},
         label="gpt-5-mini",
         timeout=GPT_CALL_TIMEOUT_SECONDS,
+        campaign=campaign,
     )
 
     outputs = result.get("outputs")

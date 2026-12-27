@@ -14,6 +14,10 @@ assert studio.APP_INDEX.is_file(), "web/dist/index.html must exist (run `npm run
 asset_dir = studio.APP_DIR / "assets"
 real_js = next(p for p in asset_dir.iterdir() if p.suffix == ".js")
 
+assert (studio.MEMES_ROOT / "manifest.json").is_file(), "assets/memes/manifest.json must exist before this test"
+real_overlay = next((studio.MEMES_ROOT / "overlays").glob("*.svg"))
+real_overlay_url = "/memes/overlays/" + real_overlay.name
+
 with tempfile.TemporaryDirectory() as temp:
     studio.ROOT = Path(temp)
     studio.RUNS = studio.ROOT / "work" / "runs"
@@ -38,11 +42,26 @@ with tempfile.TemporaryDirectory() as temp:
                 assert "javascript" in (res.headers.get("Content-Type") or "")
                 assert res.headers.get("X-Content-Type-Options") == "nosniff"
 
+            with urlopen(base + "/api/memes") as res:
+                assert res.status == 200
+                import json
+                payload = json.loads(res.read())
+                assert len(payload["assets"]) >= 229, "meme manifest looks truncated"
+
+            with urlopen(base + real_overlay_url) as res:
+                assert res.status == 200
+                assert "svg" in (res.headers.get("Content-Type") or "")
+                assert res.headers.get("X-Content-Type-Options") == "nosniff"
+
             blocked = [
                 "/app/assets/..%2f..%2fstudio.py",
                 "/app/assets/..%5cstudio.py",
                 "/app/assets/x.py",
                 "/app/assets/" + real_js.name + "/../../studio.py",
+                "/memes/..%2f..%2fstudio.py",
+                "/memes/..%5c..%5cstudio.py",
+                "/memes/collect_assets.py",
+                "/memes/" + real_overlay.name + "/../../studio.py",
             ]
             for path in blocked:
                 try:
@@ -66,4 +85,4 @@ with tempfile.TemporaryDirectory() as temp:
             server.shutdown()
             thread.join()
 
-print("web route checks passed (/, /legacy, /app/assets traversal, nosniff, CSP, host/origin)")
+print("web route checks passed (/, /legacy, /app/assets, /memes, traversal, nosniff, CSP, host/origin)")

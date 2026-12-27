@@ -27,7 +27,7 @@ picks word *indices*, so it can't invent dialogue or times). The renderer:
   * burns word-by-word ASS captions (active word pops, keywords coloured);
   * adds punch zooms, a whoosh on each segment change, impacts on flagged
     zooms, all from sfx.py (synthesized, copyright-free) at low level;
-  * loudness-normalises the original stream audio to -14 LUFS.
+  * masters the final mix (voice + effects) to -14.5 LUFS.
 """
 import json
 import math
@@ -36,8 +36,11 @@ import re
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from audio_master import MASTER_CHAIN, retarget
+from compliance import require_production_authorization
 from . import sfx
 from .clipper import _cam_scene_intervals, parse_facecam_box, split_geometry
 from .words import word_transcript
@@ -390,7 +393,12 @@ from . import studio_events as studio
 
 
 @studio.track_render
-def render_plan(plan: Dict, out_path: str, overlay: Optional[str] = None) -> Dict:
+def render_plan(plan: Dict, out_path: str, overlay: Optional[str] = None,
+                *, campaign: Optional[str] = None) -> Dict:
+    require_production_authorization(campaign)
+    target = Path(out_path)
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(f"Refusing to overwrite an existing export: {target}")
     studio.stage("Captions", "Preparing word-level transcription")
     source = plan["source"]
     w0, w1 = plan["window"]
@@ -513,15 +521,15 @@ def render_plan(plan: Dict, out_path: str, overlay: Optional[str] = None) -> Dic
             f"[t2][ov]overlay=(W-w)/2:{cam_h2}+({BAND}-h)/2:shortest=1[t3]",
             "[t3]ass=captions.ass:fontsdir=.,format=yuv420p[vout]",
             # 80 Hz high-pass trims game rumble (e.g. helicopter rotors) without touching the voice.
-            "[ac]highpass=f=80,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,aformat=channel_layouts=stereo[voice]",
+            "[ac]highpass=f=80,aformat=channel_layouts=stereo[voice]",
             # Ducking: effects drop ~10 dB whenever Timmy speaks, so they never cover his voice.
             "[voice]asplit=2[vmain][vkey]",
             f"[2:a]{afmt}[fxin]",
             "[fxin][vkey]sidechaincompress=threshold=0.02:ratio=6:attack=5:release=350[fx]",
-            "[vmain][fx]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.85:level=false[aout]",
+            f"[vmain][fx]amix=inputs=2:normalize=0:duration=first,{MASTER_CHAIN}[aout]",
         ]
         cmd = [
-            "ffmpeg", "-y", "-loglevel", "error", "-stats",
+            "ffmpeg", "-n", "-loglevel", "error", "-stats",
             "-ss", f"{src_a:.3f}", "-t", f"{src_b - src_a:.3f}", "-i", source,
             "-loop", "1", "-i", overlay,
             "-i", sfx_path,
@@ -534,6 +542,7 @@ def render_plan(plan: Dict, out_path: str, overlay: Optional[str] = None) -> Dic
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         studio.stage("Rendering", "Encoding the review MP4", os.path.abspath(out_path))
         studio.render_ffmpeg(cmd, tmp, duration)
+        retarget(os.path.abspath(out_path))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -591,7 +600,8 @@ Words:
 {words}"""
 
 
-def make_auto_plan(source: str, start: float, end: float, pad: float = 8.0) -> Dict:
+def make_auto_plan(source: str, start: float, end: float, pad: float = 8.0,
+                   *, campaign: Optional[str] = None) -> Dict:
     from .llm import call_local_llm
     from ..highlights import _parse_json_loose
 
@@ -602,7 +612,7 @@ def make_auto_plan(source: str, start: float, end: float, pad: float = 8.0) -> D
                 "segments": [{"start": start, "end": end, "role": "story"}],
                 "verdict": {"status": "UNKNOWN", "notes": "No speech detected; retain visual story for human review"}}
     listing = "\n".join(f"{i}: {w['start'] - w0:.2f} {w['word']}" for i, w in enumerate(words))
-    raw = call_local_llm(AUTO_PLAN_PROMPT.format(words=listing))
+    raw = call_local_llm(AUTO_PLAN_PROMPT.format(words=listing), campaign=campaign)
     data = _parse_json_loose(raw)
 
     def idx(i) -> int:

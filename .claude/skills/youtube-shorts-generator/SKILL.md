@@ -1,7 +1,9 @@
 ---
 name: youtube-shorts-generator
-description: Generate viral 9:16 YouTube Shorts (or TikTok/Reels clips) from a long-form YouTube URL or local video. Triggers on requests like "make shorts from this video", "extract viral clips from this YouTube link", "auto-clip this podcast", "find the best moments and crop vertical". Pipeline downloads the source, transcribes via MuAPI /openai-whisper, ranks highlights through a virality framework (hook / emotional peak / opinion bomb / revelation / conflict / quotable / story peak / practical value), dedupes overlapping candidates, and vertically auto-crops the top N as mp4s.
+description: Historical implementation reference only. Do not invoke for clip generation or treat its archived MuAPI, credential, download, or rendering steps as current guidance. Consult only when specifically asked to inspect the old implementation.
 ---
+
+> **Archive only — not executable guidance.** All pipeline steps, commands, credentials and provider instructions below are historical examples. Do not invoke this skill for clip generation, follow its steps, request credentials, download media, call MuAPI, or treat its examples as authorization. Use the current project policy in `../../../../AGENTS.md`; preserve this file only as historical implementation reference.
 
 # YouTube Shorts Generator
 

@@ -35,6 +35,7 @@ function stubFetch() {
       if (url === "/api/command-center") return { ok: true, json: async () => commandCenter }
       if (url === "/api/accounts") return { ok: true, json: async () => [] }
       if (url === "/api/studio") return { ok: true, json: async () => studioSnapshot }
+      if (url === "/api/memes") return { ok: true, json: async () => ({ assets: [] }) }
       return { ok: true, json: async () => ({}) }
     }),
   )
@@ -60,10 +61,37 @@ afterEach(() => {
 })
 
 describe("App shell", () => {
-  it("renders exactly two primary nav pages", async () => {
+  it("handles an empty campaign workspace after reset", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => url === "/api/command-center"
+        ? { ...commandCenter, campaigns: [], jobs: [], history: [] }
+        : url === "/api/studio"
+          ? { ...studioSnapshot, campaigns: [], runs: [], run: null, active: [] }
+          : url === "/api/memes" ? { assets: [] } : [],
+    })))
+    location.hash = "#clips"
+    render(<App />)
+    expect(await screen.findByText("Your clips start here")).toBeInTheDocument()
+    expect(screen.queryByText("Sample")).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Back to workspace" }))
+    expect(await screen.findByRole("button", { name: "Start task" })).toBeDisabled()
+    await userEvent.click(screen.getByRole("link", { name: "Asset Library" }))
+    expect(await screen.findByRole("heading", { name: "Asset Library" })).toBeInTheDocument()
+  })
+
+  it("renders exactly three primary nav pages: Workspace, My Clips, Asset Library", async () => {
     render(<App />)
     const nav = await screen.findByRole("navigation", { name: "Main navigation" })
-    expect(within(nav).getAllByRole("link")).toHaveLength(2)
+    const links = within(nav).getAllByRole("link")
+    expect(links).toHaveLength(3)
+    expect(links.map((l) => l.textContent)).toEqual(["Workspace", "My Clips", "Asset Library"])
+  })
+
+  it("loads the Asset Library page directly from a #library hash (deep-link / refresh support)", async () => {
+    location.hash = "#library"
+    render(<App />)
+    expect(await screen.findByRole("heading", { name: "Asset Library" })).toBeInTheDocument()
   })
 
   it("keeps Start task disabled until execution is connected", async () => {

@@ -16,15 +16,104 @@ RULES = Path(__file__).parent / "campaigns"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
-def production_blockers(campaign, root=None):
+def _campaign_config(campaign, root=None) -> dict:
+    if not isinstance(campaign, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", campaign):
+        raise ValueError("Invalid campaign identifier")
+    path = (Path(root) if root is not None else PROJECT_ROOT) / "campaigns" / campaign / "config" / "campaign.json"
+    cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(cfg, dict):
+        raise ValueError("Campaign authorization must be a JSON object")
+    return cfg
+
+
+def rules_path(campaign, root=None) -> Path:
+    """Campaign rules: the legacy app folder first, else campaigns/<id>/config/rules.json."""
+    legacy = RULES / f"{campaign}.rules.json"
+    if legacy.is_file():
+        return legacy
+    return (Path(root) if root is not None else PROJECT_ROOT) / "campaigns" / campaign / "config" / "rules.json"
+
+
+def load_profile(campaign, root=None) -> dict:
+    """Clipping profile: legacy app JSON if present, else derived from the campaign workspace config.
+
+    Nothing is guessed: overlay and facecam_box stay None unless the campaign states them.
+    """
+    legacy = RULES / f"{campaign}.json"
+    if legacy.is_file():
+        return json.loads(legacy.read_text(encoding="utf-8-sig"))
+    cfg = _campaign_config(campaign, root)
+    overlay = (cfg.get("render") or {}).get("overlay")
+    profile = {"name": cfg.get("name", campaign),
+               "overlay": overlay.get("file") if isinstance(overlay, dict) else overlay,
+               "facecam_box": cfg.get("facecam_box")}
+    for key in ("allowed_channels", "content_kind", "require_facecam", "no_third_party_media"):
+        if key in cfg:
+            profile[key] = cfg[key]
+    return profile
+
+
+# Sounds the owner has not cleared. Blocked by name even if a manifest entry is later relabelled.
+BLOCKED_SOUND_NAMES = ("among-us", "amongus", "among_us", "illuminati", "rizz")
+
+
+def sound_blocker(record) -> str:
+    """Reason an asset with audio may not be used, or an empty string."""
+    text = " ".join(str(record.get(k) or "") for k in ("id", "filename", "title", "relative_path")).lower()
+    if any(name in text for name in BLOCKED_SOUND_NAMES):
+        return f"{record.get('id')} is on the uncleared-sound block list"
+    if not str(record.get("license_name") or "").strip():
+        return f"{record.get('id')} has no license record"
+    return ""
+
+
+def require_production_authorization(campaign=None, root=None) -> str:
+    if not campaign:
+        raise PermissionError("Production requires an explicit authorized campaign")
+    blockers = production_blockers(campaign, root)
+    if blockers:
+        raise PermissionError("; ".join(blockers))
+    return campaign
+
+
+def require_download_authorization(campaign=None, root=None) -> str:
+    campaign = require_production_authorization(campaign, root)
+    cfg = _campaign_config(campaign, root)
+    if cfg.get("automatic_downloads_allowed") is not True:
+        raise PermissionError(
+            f"Campaign {campaign} must explicitly set automatic_downloads_allowed=true"
+        )
+    return campaign
+
+
+def require_paid_api_authorization(campaign=None, root=None) -> str:
+    campaign = require_production_authorization(campaign, root)
+    cfg = _campaign_config(campaign, root)
+    if cfg.get("paid_apis_allowed") is not True:
+        raise PermissionError(f"Campaign {campaign} must explicitly set paid_apis_allowed=true")
+    return campaign
+
+
+def production_blockers(campaign, root=None, *, production_route=None):
     """One lifecycle gate for campaign-aware production and approval paths."""
     if not isinstance(campaign, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", campaign):
         return ["Invalid campaign identifier"]
-    path = (root or PROJECT_ROOT) / "campaigns" / campaign / "config" / "campaign.json"
     try:
-        cfg = json.loads(path.read_text(encoding="utf-8-sig"))
-        if cfg.get("id") != campaign or cfg.get("status") != "ACTIVE" or cfg.get("production_allowed") is False:
+        cfg = _campaign_config(campaign, root)
+        if cfg.get("id") != campaign or cfg.get("status") != "ACTIVE":
             return [f"Campaign {campaign} is not authorized for production/approval"]
+        if "production_allowed" not in cfg:
+            return [f"Campaign {campaign} must explicitly set production_allowed=true"]
+        if cfg.get("production_allowed") is not True:
+            return [f"Campaign {campaign} production_allowed is not true"]
+        if campaign == 'freecash-christmas-roadtrip':
+            if production_route != 'freecash_bounded_pilot' or cfg.get('dialogue_human_verified') is not True:
+                return ['Freecash requires the bounded final-pilot route and human dialogue verification; general production and approval blocked']
+            if any(cfg.get(k) is not False for k in ('automatic_publishing','automatic_submission','paid_apis_allowed')):
+                return ['Freecash external actions must remain disabled']
+        route = (cfg.get("pilot") or {}).get("production_route")
+        if route and (campaign != 'tyr-gameplay' or route != 'tyr_bounded_pilot' or production_route != route):
+            return ["Controlled pilot requires its bounded production entrypoint; general production and approval remain blocked"]
     except (OSError, ValueError, AttributeError):
         return ["Campaign authorization missing or invalid"]
     return []
@@ -121,11 +210,11 @@ def evaluate(folder, campaign, source, platforms, sha, qa=None, root=None):
     with Path(source).open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != sha:
             return "FAIL", "Export hash mismatch."
-    rules_path = RULES / f"{campaign}.rules.json"
+    rules_file = rules_path(campaign, root)
     audit_path = folder / "compliance" / f"{source.stem}.json"
-    if not rules_path.is_file() or not audit_path.is_file():
+    if not rules_file.is_file() or not audit_path.is_file():
         return MANUAL, "Campaign rules or exact-file checklist missing."
-    rules = json.loads(rules_path.read_text(encoding="utf-8-sig"))
+    rules = json.loads(rules_file.read_text(encoding="utf-8-sig"))
     audit = json.loads(audit_path.read_text(encoding="utf-8-sig"))
     if (audit.get("sha256", "").lower() != sha.lower() or audit.get("campaign") != campaign
             or not rules.get("version") or audit.get("rules_version") != rules.get("version")

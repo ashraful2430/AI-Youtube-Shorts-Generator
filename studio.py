@@ -38,6 +38,22 @@ def campaign_cfg(cid):
     return read(CAMPAIGNS / cid / "config" / "campaign.json")
 
 
+MEMES_ROOT = (ROOT / "assets" / "memes").resolve()
+MEMES_EXT = MEDIA_EXT | {".svg"}
+
+
+def memes_file(rel):
+    """A file inside the read-only meme asset library, for the Settings-drawer browser."""
+    if not rel:
+        return None
+    rel = rel.replace("\\", "/")
+    if ".." in rel.split("/"):
+        return None
+    p = (MEMES_ROOT / rel).resolve()
+    ok = p.suffix.lower() in MEMES_EXT and p.is_file() and p.is_relative_to(MEMES_ROOT)
+    return p if ok else None
+
+
 def campaign_file(cid, rel):
     """A media file belonging to one campaign: its workspace, its approved-clips folder or its legacy runs."""
     cfg = campaign_cfg(cid)
@@ -404,6 +420,22 @@ class Handler(BaseHTTPRequestHandler):
                 name = path.removeprefix("/app/assets/")
                 asset = (APP_DIR / "assets" / name).resolve()
                 if APP_ASSET_NAME.fullmatch(name) and asset.is_relative_to(APP_DIR) and asset.is_file():
+                    self.send_file(asset)
+                else:
+                    self.send_error(404)
+            elif path == "/api/memes":
+                payload = read(MEMES_ROOT / "manifest.json", {"assets": []}) or {"assets": []}
+                data = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                if self.command != 'HEAD':
+                    self.wfile.write(data)
+            elif path.startswith("/memes/"):
+                asset = memes_file(path.removeprefix("/memes/"))
+                if asset:
                     self.send_file(asset)
                 else:
                     self.send_error(404)

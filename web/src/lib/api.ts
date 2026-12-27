@@ -1,4 +1,4 @@
-import type { AccountStatus, CommandCenter, StudioSnapshot } from "./types"
+import type { AccountStatus, CommandCenter, MemeLibrary, StudioSnapshot } from "./types"
 
 let session = ""
 
@@ -26,6 +26,15 @@ async function postJSON(url: string, body: unknown): Promise<boolean> {
 }
 
 export const fetchCommandCenter = () => getJSON<CommandCenter>("/api/command-center")
+export const fetchMemeLibrary = () => getJSON<MemeLibrary>("/api/memes")
+
+/** manifest relative_path is Windows-style (assets\memes\overlays\x.svg); the real route is
+ * /memes/<path within assets/memes>, forward-slashed. */
+export function memeAssetUrl(relativePath: string): string {
+  const normalized = relativePath.replace(/\\/g, "/")
+  const withoutPrefix = normalized.replace(/^assets\/memes\//, "")
+  return "/memes/" + withoutPrefix.split("/").map(encodeURIComponent).join("/")
+}
 export const fetchAccounts = () => getJSON<AccountStatus[]>("/api/accounts")
 export async function fetchStudio(run?: string) {
   const snapshot = await getJSON<StudioSnapshot>(run ? `/api/studio/${encodeURIComponent(run)}` : "/api/studio")

@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 from typing import Optional
+from compliance import require_download_authorization
 
 from ..config import LOCAL_OUTPUT_DIR
 
@@ -92,13 +93,15 @@ def _existing_download(out_dir: str, video_id: str) -> Optional[str]:
     return None
 
 
-def download_youtube_local(video_url: str, fmt: str = "720", out_dir: Optional[str] = None) -> str:
+def download_youtube_local(video_url: str, fmt: str = "720", out_dir: Optional[str] = None,
+                           *, campaign: Optional[str] = None) -> str:
     """Download a remote URL or return a local file path unchanged."""
     local_path = _resolve_local_path(video_url)
     if local_path:
         print(f"[download/local] using local file: {local_path}", flush=True)
         return local_path
 
+    require_download_authorization(campaign)
     yt_dlp = _import_ytdlp()
     out_dir = out_dir or LOCAL_OUTPUT_DIR
     os.makedirs(out_dir, exist_ok=True)

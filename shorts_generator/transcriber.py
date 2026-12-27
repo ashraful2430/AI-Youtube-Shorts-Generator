@@ -46,7 +46,7 @@ def _extract_verbose_payload(result: Dict) -> Dict:
     raise RuntimeError(f"Could not find Whisper segments in MuAPI response: {result}")
 
 
-def transcribe(media_url: str, language: Optional[str] = None) -> Dict:
+def transcribe(media_url: str, language: Optional[str] = None, *, campaign: Optional[str] = None) -> Dict:
     """Run MuAPI /openai-whisper on a hosted media URL.
 
     Returns {duration: float, segments: [{start, end, text}, ...]} so it slots
@@ -60,7 +60,7 @@ def transcribe(media_url: str, language: Optional[str] = None) -> Dict:
     if language:
         payload["language"] = language
 
-    result = muapi.run("openai-whisper", payload, label="openai-whisper")
+    result = muapi.run("openai-whisper", payload, label="openai-whisper", campaign=campaign)
     verbose = _extract_verbose_payload(result)
 
     segments = []

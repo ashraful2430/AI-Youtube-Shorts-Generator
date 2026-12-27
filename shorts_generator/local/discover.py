@@ -25,13 +25,18 @@ import tempfile
 import re
 import shutil
 import subprocess
+import sys
 import time
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from compliance import require_download_authorization, require_production_authorization
 from . import studio_events as studio
+
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "shared-tools", "clipkit"))
+import moment_signals as signals  # noqa: E402
 
 ROOT = os.getenv("CLIP_ROOT", r"D:\GTA-VI-Clipping")
 CHUNK = 600.0          # seconds per analysis chunk
@@ -82,15 +87,16 @@ def ytdlp():
     return yt_dlp
 
 
-def llm(prompt: str, images: Optional[list] = None) -> Dict:
+def llm(prompt: str, images: Optional[list] = None, campaign: Optional[str] = None) -> Dict:
     from ..highlights import _parse_json_loose
     from .llm import call_gemini_llm
     try:
         try:
-            return _parse_json_loose(call_gemini_llm(prompt, images))
+            return _parse_json_loose(call_gemini_llm(prompt, images, campaign=campaign))
         except json.JSONDecodeError:
             print("[discover] Gemini returned malformed JSON; retrying once", flush=True)
-            return _parse_json_loose(call_gemini_llm(prompt + "\nReturn one valid JSON object only.", images))
+            return _parse_json_loose(call_gemini_llm(prompt + "\nReturn one valid JSON object only.", images,
+                                                      campaign=campaign))
     except RuntimeError as e:
         if "HTTP 429" in str(e):  # a real quota reply, not just any failure
             raise QuotaExhausted(str(e)) from e
@@ -124,14 +130,16 @@ def inspect_source(src: str) -> Dict:
                      for c in info.get("chapters") or []],
         "heights": sorted({f["height"] for f in info.get("formats", []) if f.get("height")}),
         "subtitles": sorted((info.get("subtitles") or {}).keys()),
+        "heatmap": info.get("heatmap") or [],
     }
 
 
 # ---------------------------------------------------------------- 2. lowres
 
-def get_lowres(src_info: Dict, source_dir: str) -> str:
+def get_lowres(src_info: Dict, source_dir: str, campaign: Optional[str] = None) -> str:
     if src_info["platform"] == "local":
         return src_info["url"]
+    require_download_authorization(campaign)
     os.makedirs(source_dir, exist_ok=True)
     for name in os.listdir(source_dir):
         if os.path.splitext(name)[0] == "lowres" and os.path.isfile(os.path.join(source_dir, name)):
@@ -238,9 +246,17 @@ tentative visual-review candidates around signal changes; do not invent dialogue
 Loudness, fast motion and generic reactions alone are not quality. Return [] if nothing warrants review.
 Keep the setup through the complete payoff and ending; let the story determine duration.
 
+Judge every moment on these, and look hard for QUIET ones:
+- Setup -> escalation -> payoff must all be inside start..end. Reject a moment whose setup is missing.
+- Deadpan lines, irony, sarcasm, unexpected game fails or bugs and awkward silences count, even at low volume.
+- The first 3 seconds must make a stranger stay, with no knowledge of the stream.
+- replay (0-10) is how often real viewers rewound here; chat (0-10) is a chat burst. High values deserve a
+  look, but they do not prove there is a story. Missing means unknown, not zero interest.
+
 JSON only:
 {{"moments": [{{"start": seconds, "end": seconds, "title": "...", "hook": "exact quote or on-screen event to open with",
   "description": "what happens", "why": "why a viewer would care",
+  "setup_score": 0-10, "humor": "deadpan|irony|sarcasm|fail|bug|awkward|reaction|story|none",
   "hook_score": 0-10, "reaction_score": 0-10, "payoff_score": 0-10, "gameplay_guess": 0-10, "confidence": 0-10}}]}}
 
 Signals:
@@ -250,7 +266,9 @@ Transcript:
 {transcript}"""
 
 
-def window_candidates(chunks: List[Dict], tr: Dict, cache_dir: str, rng: Tuple[float, float], kind: str) -> List[Dict]:
+def window_candidates(chunks: List[Dict], tr: Dict, cache_dir: str, rng: Tuple[float, float], kind: str,
+                      campaign: Optional[str] = None, heatmap: Optional[list] = None,
+                      chat: Optional[list] = None) -> List[Dict]:
     segs = [x for c in chunks for x in c["segments"]]
     end = max(c["start"] + c["dur"] for c in chunks)
     out = []
@@ -265,12 +283,15 @@ def window_candidates(chunks: List[Dict], tr: Dict, cache_dir: str, rng: Tuple[f
             words = sum(len(x["t"].split()) for x in segs if b <= x["s"] < b + 30)
             sig.append(f"{hms(b)} loud={np.nanmax(tr['loud_z'][sl]):.1f} wps={words / 30:.1f} "
                        f"motion={np.nanmean(tr['motion'][sl]) / (tr['motion_med'] or 1):.2f} "
-                       f"black={np.nanmean(tr['bright'][sl] < 12):.1f}")
+                       f"black={np.nanmean(tr['bright'][sl] < 12):.1f}"
+                       + (f" replay={signals.heatmap_score(heatmap, b, b + 30):.0f}" if heatmap else "")
+                       + (f" chat={signals.chat_score(chat, b, b + 30):.0f}" if chat else ""))
         key = hashlib.sha1((WINDOW_PROMPT + transcript + "".join(sig)).encode()).hexdigest()[:12]
         path = os.path.join(cache_dir, f"window_{int(w0):06d}_{key}.json")
         data = read_json(path)
         if data is None:
-            data = llm(WINDOW_PROMPT.format(kind=kind, signals="\n".join(sig), transcript=transcript or "UNKNOWN: no speech detected; visual review required"))
+            data = llm(WINDOW_PROMPT.format(kind=kind, signals="\n".join(sig), transcript=transcript or "UNKNOWN: no speech detected; visual review required"),
+                       campaign=campaign)
             write_json(path, data)
             print(f"[window {i}/{len(starts)}] {hms(w0)}–{hms(w1)}: {len(data.get('moments', []))} moments", flush=True)
         studio.progress("analysis windows", i, len(starts))
@@ -280,7 +301,14 @@ def window_candidates(chunks: List[Dict], tr: Dict, cache_dir: str, rng: Tuple[f
             except (KeyError, TypeError, ValueError):
                 continue
             if w0 - 5 <= a < b <= w1 + 5 and 7 <= b - a <= 120 and rng[0] <= a <= rng[1]:
-                out.append({**m, "start": a, "end": b})
+                setup = m.get("setup_score")
+                if isinstance(setup, (int, float)) and setup < 4:
+                    continue  # payoff without its setup makes no sense to a stranger
+                a, b = signals.snap(segs, a, b)
+                found = {"replay": signals.heatmap_score(heatmap, a, b), "chat": signals.chat_score(chat, a, b),
+                         "pause": signals.pause_score(segs, a, b)}
+                out.append({**m, "start": a, "end": b, "signals": found,
+                            "signal_bonus": signals.bonus(found["replay"], found["chat"], found["pause"])})
     return out
 
 
@@ -294,16 +322,20 @@ def dedupe(cands: List[Dict], key: str) -> List[Dict]:
 
 # ---------------------------------------------------------------- 6. raw clips
 
-def cut_raw(src_info: Dict, a: float, b: float, out: str, height: int = 720) -> str:
+def cut_raw(src_info: Dict, a: float, b: float, out: str, height: int = 720,
+            campaign: Optional[str] = None) -> str:
     """Clip of [a, b] at the best quality ≤ height (720p for review, 1080p for polish), original framing/audio."""
+    campaign = require_production_authorization(campaign)
     if os.path.exists(out):
         return out
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     tmp = out[:-4] + ".part.mp4"
     if src_info["platform"] == "local":
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}",
                         "-i", src_info["url"], "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
                         "-c:a", "aac", "-b:a", "192k", tmp], check=True)
     else:
+        require_download_authorization(campaign)
         from yt_dlp.utils import download_range_func  # type: ignore
         opts = {"format": f"best[height<={height}]/bestvideo[height<={height}]+bestaudio/best",
                 "outtmpl": tmp[:-4] + ".%(ext)s", "quiet": True, "no_warnings": True, "noprogress": True,
@@ -339,14 +371,47 @@ def frame_observation(jpg: bytes) -> Dict:
             "status": "ADVISORY: sampled frames only; not a visibility or blur verdict"}
 
 
-def grab_frames(path: str, n: int = 6, width: int = 512, observations: Optional[list] = None) -> List[bytes]:
-    dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
-                               capture_output=True, text=True).stdout.strip() or 0)
+def grab_frames(path: str, n: int = 6, width: int = 512, observations: Optional[list] = None,
+                timestamps: Optional[List[float]] = None, source_duration: Optional[float] = None,
+                max_samples: Optional[int] = None, max_frame_bytes: Optional[int] = None,
+                max_height: Optional[int] = None) -> List[bytes]:
+    dur = source_duration
+    if dur is None:
+        dur = float(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+            capture_output=True, text=True, check=True).stdout.strip())
+    if not math.isfinite(float(dur)) or float(dur) <= 0:
+        raise ValueError("Source duration must be finite and greater than zero")
+    dur = float(dur)
+    if width <= 0:
+        raise ValueError("Frame width must be greater than zero")
+    if max_samples is not None and max_samples < 0:
+        raise ValueError("Maximum sample count cannot be negative")
+    if max_frame_bytes is not None and max_frame_bytes <= 0:
+        raise ValueError("Maximum frame size must be greater than zero")
+    if max_height is not None and max_height <= 0:
+        raise ValueError("Maximum frame height must be greater than zero")
+    if timestamps is None:
+        times = sample_times(dur, n)
+    else:
+        try:
+            times = [float(timestamp) for timestamp in timestamps]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Requested frame timestamps must be finite numbers") from exc
+    if max_samples is not None and len(times) > max_samples:
+        raise ValueError(f"Requested {len(times)} frames exceeds the limit of {max_samples}")
+    if any(not math.isfinite(t) or t < 0 or t >= dur for t in times):
+        raise ValueError("Requested frame timestamps must be finite and within the source duration")
+    scale = (f"scale={width}:{max_height}:force_original_aspect_ratio=decrease"
+             if max_height is not None else f"scale={width}:-2")
     frames = []
-    for t in sample_times(dur, n):
-        jpg = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", f"{t:.6f}", "-i", path, "-frames:v", "1",
-                              "-vf", f"scale={width}:-2", "-f", "image2", "-c:v", "mjpeg", "-q:v", "4", "-"],
-                             capture_output=True).stdout
+    for t in times:
+        command = ["ffmpeg", "-loglevel", "error", "-ss", f"{t:.6f}", "-i", path, "-frames:v", "1",
+                   "-vf", scale, "-f", "image2", "-c:v", "mjpeg", "-q:v", "4"]
+        if max_frame_bytes is not None:
+            command.extend(["-fs", str(max_frame_bytes)])
+        command.append("-")
+        jpg = subprocess.run(command, capture_output=True, check=True).stdout
         if jpg:
             frames.append(jpg)
             if observations is not None:
@@ -400,13 +465,13 @@ Reject only confirmed editorial failures; uncertainty requires review, not an in
 {clips}"""
 
 
-def visual_check(batch: List[Dict]) -> Dict[int, Dict]:
+def visual_check(batch: List[Dict], campaign: Optional[str] = None) -> Dict[int, Dict]:
     images, desc = [], []
     for c in batch:
         times = [c['clip_start'] + o['clip_seconds'] for o in c.get('frame_observations', [])]
         desc.append(f"CLIP {c['id']}: {len(c['_frames'])} frames; source seconds={times}; title={c['title']!r}; hook={c.get('hook')!r}; transcript excerpt: {c['excerpt'][:600]!r}")
         images += c["_frames"]
-    data = llm(VISUAL_PROMPT.format(clips="\n".join(desc)), images)
+    data = llm(VISUAL_PROMPT.format(clips="\n".join(desc)), images, campaign)
     return {int(v["id"]): v for v in data.get("clips", []) if "id" in v}
 
 
@@ -456,13 +521,16 @@ def score(c: Dict, require_facecam: bool, no_third_party: bool = False) -> Tuple
         base -= 15; notes.append(f"{v['activity']} screen (-15)")
     if v.get("cause_visible") is False:
         base -= 8; notes.append("reaction cause not visible (-8)")
+    if c.get("signal_bonus"):
+        base += c["signal_bonus"]
+        notes.append(f"viewer/chat/pause signals (+{c['signal_bonus']})")
     if require_facecam and v and not v.get("facecam_visible"):
         base -= 10; notes.append("facecam not visible (-10)")
     if no_third_party and v.get("third_party_media"):
         base = 0.0; notes.append("shows other creators' video/music — not allowed by this campaign")
     if not v:
         notes.append("no Gemini visual check (local signals only)")
-    return round(max(0.0, base), 1), notes
+    return round(min(100.0, max(0.0, base)), 1), notes
 
 
 # ---------------------------------------------------------------- gallery
@@ -508,6 +576,7 @@ scores are an editorial ranking, not a prediction of views. Polish with: clip po
 
 def discover(src: str, top: int, campaign: Dict, rng: Optional[Tuple[float, float]] = None,
              min_score: float = 55.0, run_id: Optional[str] = None) -> Dict:
+    campaign_id = require_production_authorization(campaign.get("id"))
     studio.stage("Source verification", "Inspecting original source and channel")
     info = inspect_source(src)
     print(f"[discover] {info['platform']}: {info['title']!r} ({hms(info['duration'])})", flush=True)
@@ -538,11 +607,11 @@ def discover(src: str, top: int, campaign: Dict, rng: Optional[Tuple[float, floa
     write_json(os.path.join(run_dir, "run.json"), run)
 
     print("[discover] checking Gemini access…", flush=True)
-    llm('Reply with {"ok": true}')  # stops here, before hours of CPU work, if the key/quota is unusable
+    llm('Reply with {"ok": true}', campaign=campaign_id)  # stops before hours of CPU work if the key/quota is unusable
 
     source_dir = run.get("source_dir") or os.path.join(run_dir, "input")
     studio.stage("Downloading and caching", "Preparing analysis footage")
-    lowres = get_lowres(info, source_dir)
+    lowres = get_lowres(info, source_dir, campaign_id)
     run["source_dir"] = source_dir if info["platform"] != "local" else None
     write_json(os.path.join(run_dir, "run.json"), run)
 
@@ -551,7 +620,11 @@ def discover(src: str, top: int, campaign: Dict, rng: Optional[Tuple[float, floa
     chunks = analyse_chunks(lowres, info["duration"], cache_dir, rng, box)
     tr = signal_tracks(chunks)
     studio.stage("Highlight analysis", "Ranking transcript and gameplay signals")
-    cands = window_candidates(chunks, tr, cache_dir, rng, campaign.get("content_kind", "gaming livestream"))
+    # chat is only read when a log is already there: <run>/chat.json, or <video>.chat.json beside a local file
+    chat = signals.load_chat(os.path.join(run_dir, "chat.json")) or signals.load_chat(
+        os.path.splitext(info["url"])[0] + ".chat.json" if info["platform"] == "local" else None)
+    cands = window_candidates(chunks, tr, cache_dir, rng, campaign.get("content_kind", "gaming livestream"),
+                              campaign_id, info.get("heatmap"), chat)
     for c in cands:
         c["local_visual"] = local_visual(tr, c["start"], c["end"])
         c["pre"] = score(c, False)[0]
@@ -564,11 +637,12 @@ def discover(src: str, top: int, campaign: Dict, rng: Optional[Tuple[float, floa
     raw_dir = os.path.join(run_dir, "raw")
     for i, c in enumerate(shortlist, 1):
         c["id"] = i
-        a, b = max(0.0, c["start"] - 1.5), min(info["duration"], c["end"] + 1.0)
+        a, b = signals.snap(segs, max(0.0, c["start"] - 1.5), min(info["duration"], c["end"] + 1.0), 3.0)
+        b = min(info["duration"], b)
         c["clip_start"], c["clip_end"] = a, b
         c["raw_clip"] = os.path.join(raw_dir, f"c{i:02d}_{hms(c['start']).replace(':', 'h', 1).replace(':', 'm')}s_{slug(c['title'])}.mp4")
         print(f"[raw {i}/{len(shortlist)}] {hms(a)}–{hms(b)} {c['title']}", flush=True)
-        cut_raw(info, a, b, c["raw_clip"])
+        cut_raw(info, a, b, c["raw_clip"], campaign=campaign_id)
         studio.progress("candidate previews", i, len(shortlist))
         c["frame_observations"] = []
         c["_frames"] = grab_frames(c["raw_clip"], observations=c["frame_observations"])
@@ -586,7 +660,7 @@ def discover(src: str, top: int, campaign: Dict, rng: Optional[Tuple[float, floa
     try:
         todo = [c for c in shortlist if c["id"] not in visual]
         for k in range(0, len(todo), 4):
-            visual.update(visual_check(todo[k:k + 4]))
+            visual.update(visual_check(todo[k:k + 4], campaign_id))
             write_json(vis_path, visual)
             print(f"[visual] checked {min(k + 4, len(todo))}/{len(todo)}", flush=True)
     except QuotaExhausted:

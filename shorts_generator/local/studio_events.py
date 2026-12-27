@@ -127,14 +127,14 @@ def save_render(root, output, timeline):
 
 def track_render(function):
     @wraps(function)
-    def wrapped(plan, out_path, overlay=None):
+    def wrapped(plan, out_path, overlay=None, **kwargs):
         if _active is not None:
-            return function(plan, out_path, overlay)
+            return function(plan, out_path, overlay, **kwargs)
         from .runs import project_root
         run = Path(os.environ.get("LOCAL_OUTPUT_DIR", "")).resolve()
         if (root := project_root(run)) is None:
-            return function(plan, out_path, overlay)
+            return function(plan, out_path, overlay, **kwargs)
         with job(root, "render", run.name):
             stage("Timeline assembly", "Using the supplied edit plan")
-            return function(plan, out_path, overlay)
+            return function(plan, out_path, overlay, **kwargs)
     return wrapped

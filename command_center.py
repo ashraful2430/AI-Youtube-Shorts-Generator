@@ -9,6 +9,8 @@ import subprocess
 import threading
 import time
 
+from compliance import rules_path
+
 _accounts = None
 _checked = 0
 _lock = threading.Lock()
@@ -136,7 +138,7 @@ def snapshot(root, jobs, run_roots):
                 'sources_allowed', 'caption', 'render', 'minimum_engagement_percent', 'likes_visible', 'first_post')
         item = {k: cfg.get(k) for k in keys}
         base = path.parent.parent
-        rules = read_json(root / 'AI-Youtube-Shorts-Generator/campaigns' / f'{cid}.rules.json', {})
+        rules = read_json(rules_path(cid, root), {})
         rules = rules if isinstance(rules, dict) else {}
         item['rules'] = rules
         item['brief'] = (rules or {}).get('supplied_written_requirements') or '\n'.join(cfg.get('content_rules', [])) or None
@@ -180,7 +182,7 @@ def snapshot(root, jobs, run_roots):
                         'source_assets': len(list((folder / 'input').glob('*.mp4')))})
     return redact({'system': system_status(root), 'campaigns': campaigns, 'history': history,
                    'jobs': [{k: j.get(k) for k in ('operation', 'run', 'state', 'started', 'ended', 'progress', 'output', 'error', 'events')} for j in jobs[:100]],
-                   'checkpoint': document(root, 'V58-TYR-HANDOFF.md'),
+                   'checkpoint': document(root, 'docs/v71-reset-checkpoint.md'),
                    'settings': {'root': str(root), 'campaigns': str(root / 'campaigns'), 'agent_execution': 'Unavailable in V60',
                                 'publishing': 'No publishing or submission endpoints', 'paid_providers': 'No model/API calls in V60',
                                 'logging': 'Existing job records; newest 100 jobs, at most 200 events per response',

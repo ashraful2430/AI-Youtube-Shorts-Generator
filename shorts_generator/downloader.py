@@ -1,5 +1,5 @@
 """YouTube source video download via MuAPI /youtube-download."""
-from typing import Dict
+from typing import Dict, Optional
 
 from . import muapi
 
@@ -23,13 +23,14 @@ def _extract_video_url(result: Dict) -> str:
     raise RuntimeError(f"Could not find downloaded video URL in MuAPI response: {result}")
 
 
-def download_youtube(video_url: str, fmt: str = "720") -> str:
+def download_youtube(video_url: str, fmt: str = "720", *, campaign: Optional[str] = None) -> str:
     """Hand a YouTube URL to MuAPI; return a hosted mp4 URL we can read from."""
     print(f"[download] requesting {video_url} @ {fmt}p", flush=True)
     result = muapi.run(
         "youtube-download",
         {"video_url": video_url, "format": fmt},
         label="youtube-download",
+        campaign=campaign,
     )
     out = _extract_video_url(result)
     print(f"[download] ready: {out}", flush=True)

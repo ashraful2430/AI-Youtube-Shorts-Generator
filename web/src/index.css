@@ -27,6 +27,15 @@ body,
   height: 100%;
 }
 
+/* Root cause of the long-standing "screen shake": Radix's scroll lock sets body overflow:hidden
+   while a Select/Dialog/Drawer is open. On any page tall enough to have a real scrollbar, that
+   removes it, widening the viewport by the scrollbar's width (measured: ~15px) with nothing
+   compensating for it, so the full-width header visibly jumps. scrollbar-gutter:stable reserves
+   that space permanently so toggling overflow:hidden never changes the available width. */
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   margin: 0;
   background: var(--color-bg);

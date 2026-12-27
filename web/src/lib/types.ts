@@ -109,3 +109,31 @@ export interface StudioSnapshot {
 }
 
 export type AgentId = "codex" | "claude"
+
+export type MemeLicenseStatus = "COMMERCIAL_APPROVED" | "ATTRIBUTION_REQUIRED" | "RESEARCH_ONLY" | "BLOCKED"
+export type MemeAssetType = "overlay" | "video" | "image" | "voice_clip" | "sound_effect" | "reference_only" | string
+
+export interface MemeAsset {
+  id: string
+  filename: string | null
+  relative_path: string | null
+  title: string | null
+  known_meme_name: string | null
+  asset_type: MemeAssetType
+  category: string | null
+  emotion: string | null
+  source_url: string | null
+  creator: string | null
+  license_name: string | null
+  commercial_use_status: MemeLicenseStatus
+  attribution_required: boolean | null
+  file_size_bytes: number | null
+  duration_seconds: number | null
+  dimensions: string | null
+  suggested_usage: string | null
+  content_suitability_notes: string | null
+}
+
+export interface MemeLibrary {
+  assets: MemeAsset[]
+}

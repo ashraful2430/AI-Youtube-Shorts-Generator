@@ -3,13 +3,14 @@
 Given the source video URL plus a highlight's start/end and a target aspect
 ratio, MuAPI returns a vertically-cropped short ready for posting.
 """
-from typing import Dict
+from typing import Dict, Optional
 
 from . import muapi
 from .downloader import _extract_video_url
 
 
-def crop_clip(source_video_url: str, start_time: float, end_time: float, aspect_ratio: str = "9:16") -> str:
+def crop_clip(source_video_url: str, start_time: float, end_time: float, aspect_ratio: str = "9:16",
+              *, campaign: Optional[str] = None) -> str:
     """Submit one autocrop job and return the URL of the rendered short."""
     payload = {
         "video_url": source_video_url,
@@ -18,11 +19,12 @@ def crop_clip(source_video_url: str, start_time: float, end_time: float, aspect_
         "aspect_ratio": aspect_ratio,
     }
     print(f"[clip] {start_time:.1f}s → {end_time:.1f}s @ {aspect_ratio}", flush=True)
-    result = muapi.run("autocrop", payload, label=f"autocrop({start_time:.0f}-{end_time:.0f})")
+    result = muapi.run("autocrop", payload, label=f"autocrop({start_time:.0f}-{end_time:.0f})", campaign=campaign)
     return _extract_video_url(result)
 
 
-def crop_highlights(source_video_url: str, highlights: list, aspect_ratio: str = "9:16") -> list:
+def crop_highlights(source_video_url: str, highlights: list, aspect_ratio: str = "9:16",
+                    *, campaign: Optional[str] = None) -> list:
     """Crop every highlight, attaching the resulting URL back onto the dict."""
     out = []
     for i, h in enumerate(highlights, 1):
@@ -33,6 +35,7 @@ def crop_highlights(source_video_url: str, highlights: list, aspect_ratio: str =
                 h["start_time"],
                 h["end_time"],
                 aspect_ratio=aspect_ratio,
+                campaign=campaign,
             )
             out.append({**h, "clip_url": url})
         except Exception as e:

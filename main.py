@@ -35,15 +35,16 @@ def _hms(seconds: float) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="AI YouTube Shorts Generator")
+    parser = argparse.ArgumentParser(description="AI YouTube Shorts Generator (production requires an authorized campaign)")
     parser.add_argument("url", help="YouTube URL, file:// URL, or local file path")
     parser.add_argument(
         "--mode",
         choices=["api", "local"],
         default="api",
-        help="api (default, MuAPI) or local (remote URL, file://, or local path + faster-whisper + LLM provider + ffmpeg).",
+        help="api (legacy paid MuAPI, unavailable without explicit authorization) or local (authorized campaign + local tools).",
     )
     parser.add_argument("--num-clips", type=int, default=3, help="How many shorts to render (default: 3)")
+    parser.add_argument("--campaign", required=True, help="Campaign with explicit production authorization")
     parser.add_argument("--aspect-ratio", default="9:16", help="Output aspect ratio (default: 9:16)")
     parser.add_argument("--format", default="720", help="Source download resolution: 360 / 480 / 720 / 1080 (default: 720)")
     parser.add_argument("--language", default=None, help="Force Whisper language code, e.g. 'en' (default: auto-detect)")
@@ -72,6 +73,7 @@ def main() -> int:
             download_format=args.format,
             language=args.language,
             mode=args.mode,
+            campaign=args.campaign,
         )
     except Exception as e:
         import traceback

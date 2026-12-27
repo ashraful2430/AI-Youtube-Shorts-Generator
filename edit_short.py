@@ -23,6 +23,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from shorts_generator.config import LOCAL_OUTPUT_DIR
 from shorts_generator.local.enhance import load_plan, make_auto_plan, render_plan, save_plan
+from compliance import require_production_authorization
 
 
 def main() -> int:
@@ -36,7 +37,15 @@ def main() -> int:
     ap.add_argument("--replan", action="store_true", help="ask Gemini for a fresh plan even if one exists")
     ap.add_argument("--plan-only", action="store_true", help="write the plan and stop (review before rendering)")
     ap.add_argument("--out", help="output mp4 (default: <output>/edits/<plan name>.mp4)")
+    ap.add_argument("--campaign", help="campaign with explicit production authorization")
     args = ap.parse_args()
+
+    reusable_plan_only = args.plan_only and args.plan and os.path.exists(args.plan) and not args.replan
+    if not reusable_plan_only:
+        if not args.campaign:
+            raise PermissionError("Planning or rendering requires an explicitly authorized --campaign")
+        if not args.plan_only:
+            require_production_authorization(args.campaign)
 
     if args.from_results:
         with open(args.from_results, encoding="utf-8") as f:
@@ -58,7 +67,7 @@ def main() -> int:
             plan = load_plan(args.plan)
             print(f"[edit] using plan {args.plan}")
         else:
-            plan = make_auto_plan(args.video, args.start, args.end)
+            plan = make_auto_plan(args.video, args.start, args.end, campaign=args.campaign)
             save_plan(plan, args.plan)
             print(f"[edit] wrote plan {args.plan}")
         v = plan.get("verdict") or {}
@@ -66,7 +75,7 @@ def main() -> int:
         if args.plan_only:
             return 0
         out = args.out or os.path.splitext(args.plan)[0].replace(".plan", "") + ".mp4"
-        info = render_plan(plan, out)
+        info = render_plan(plan, out, campaign=args.campaign)
     except Exception as e:
         import traceback
 

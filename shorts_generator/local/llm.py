@@ -1,6 +1,8 @@
 """Local LLM backend — OpenAI or Gemini, selected by LLM_PROVIDER."""
 import time
+from typing import Optional
 
+from compliance import require_paid_api_authorization
 from ..config import (
     GEMINI_FALLBACK_MODELS,
     GEMINI_MODEL,
@@ -12,8 +14,9 @@ from ..config import (
 )
 
 
-def call_openai_llm(prompt: str) -> str:
+def call_openai_llm(prompt: str, *, campaign: Optional[str] = None) -> str:
     """OpenAI Chat Completions backend used by --mode local."""
+    require_paid_api_authorization(campaign)
     try:
         from openai import OpenAI  # type: ignore
     except ImportError as e:
@@ -31,8 +34,9 @@ def call_openai_llm(prompt: str) -> str:
     return response.choices[0].message.content or ""
 
 
-def call_gemini_llm(prompt: str, images: list = None) -> str:
+def call_gemini_llm(prompt: str, images: Optional[list] = None, *, campaign: Optional[str] = None) -> str:
     """Gemini backend used by --mode local when LLM_PROVIDER=gemini."""
+    require_paid_api_authorization(campaign)
     try:
         from google import genai  # type: ignore
     except ImportError as e:
@@ -85,13 +89,14 @@ def call_gemini_llm(prompt: str, images: list = None) -> str:
     )
 
 
-def call_local_llm(prompt: str) -> str:
+def call_local_llm(prompt: str, *, campaign: Optional[str] = None) -> str:
     """Dispatch to the configured local LLM provider."""
+    require_paid_api_authorization(campaign)
     provider = (LLM_PROVIDER or "openai").strip().lower()
     if provider == "openai":
-        return call_openai_llm(prompt)
+        return call_openai_llm(prompt, campaign=campaign)
     if provider == "gemini":
-        return call_gemini_llm(prompt)
+        return call_gemini_llm(prompt, campaign=campaign)
     raise RuntimeError(
         f"Unknown LLM_PROVIDER={provider!r}. Use 'openai' or 'gemini'."
     )

@@ -4,6 +4,7 @@ from typing import Any, Dict, Optional
 
 import requests
 
+from compliance import require_paid_api_authorization
 from .config import (
     MUAPI_BASE_URL,
     POLL_INTERVAL_SECONDS,
@@ -23,8 +24,9 @@ def _headers() -> Dict[str, str]:
     }
 
 
-def submit(endpoint: str, payload: Dict[str, Any], retries: int = 3) -> str:
+def submit(endpoint: str, payload: Dict[str, Any], retries: int = 3, *, campaign: Optional[str] = None) -> str:
     """POST to /api/v1/{endpoint} and return the request_id; retry transient errors."""
+    require_paid_api_authorization(campaign)
     url = f"{MUAPI_BASE_URL}/{endpoint.lstrip('/')}"
     last_err: Optional[Exception] = None
     for _ in range(retries):
@@ -43,8 +45,9 @@ def submit(endpoint: str, payload: Dict[str, Any], retries: int = 3) -> str:
     raise MuAPIError(f"{endpoint} submit failed after {retries} retries: {last_err}")
 
 
-def fetch_result(request_id: str, retries: int = 3) -> Dict[str, Any]:
+def fetch_result(request_id: str, retries: int = 3, *, campaign: Optional[str] = None) -> Dict[str, Any]:
     """GET the latest result for a request_id; retry on transient timeouts."""
+    require_paid_api_authorization(campaign)
     url = f"{MUAPI_BASE_URL}/predictions/{request_id}/result"
     last_err: Optional[Exception] = None
     for _ in range(retries):
@@ -64,12 +67,14 @@ def poll(
     interval: float = POLL_INTERVAL_SECONDS,
     timeout: float = POLL_TIMEOUT_SECONDS,
     label: Optional[str] = None,
+    campaign: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Block until the prediction is done; return the final payload."""
+    require_paid_api_authorization(campaign)
     deadline = time.time() + timeout
     last_status = None
     while time.time() < deadline:
-        data = fetch_result(request_id)
+        data = fetch_result(request_id, campaign=campaign)
         status = (data.get("status") or "").lower()
         if status and status != last_status:
             print(f"[muapi] {label or request_id}: {status}", flush=True)
@@ -91,7 +96,9 @@ def run(
     label: Optional[str] = None,
     interval: float = POLL_INTERVAL_SECONDS,
     timeout: float = POLL_TIMEOUT_SECONDS,
+    campaign: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Submit then poll. Returns the final result payload."""
-    request_id = submit(endpoint, payload)
-    return poll(request_id, interval=interval, timeout=timeout, label=label or endpoint)
+    require_paid_api_authorization(campaign)
+    request_id = submit(endpoint, payload, campaign=campaign)
+    return poll(request_id, interval=interval, timeout=timeout, label=label or endpoint, campaign=campaign)

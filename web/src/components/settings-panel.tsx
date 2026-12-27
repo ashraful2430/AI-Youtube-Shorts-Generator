@@ -32,11 +32,13 @@ export function SettingsPanel({
   accounts,
   onOpenCampaigns,
   onOpenAnalytics,
+  onOpenLibrary,
 }: {
   center: CommandCenter | null
   accounts: AccountStatus[] | null
   onOpenCampaigns: () => void
   onOpenAnalytics: () => void
+  onOpenLibrary: () => void
 }) {
   const [advancedOpen, setAdvancedOpen] = useState(false)
   if (!center) return <p className="text-sm text-dim">Loading...</p>
@@ -92,6 +94,16 @@ export function SettingsPanel({
           Caption, audio, framing and effect defaults aren't connected to a backend yet — nothing to configure here
           until the editor's controls themselves do something. See the editor's tabs for current status.
         </p>
+      </Section>
+
+      <Section title="Asset library">
+        <p className="mb-3 text-xs text-dim">
+          Browse collected reaction images, overlays, clips and sound effects. Research-only assets are clearly
+          marked and excluded from production by license, not by this panel.
+        </p>
+        <Button variant="secondary" size="sm" onClick={onOpenLibrary}>
+          Browse asset library
+        </Button>
       </Section>
 
       <section>

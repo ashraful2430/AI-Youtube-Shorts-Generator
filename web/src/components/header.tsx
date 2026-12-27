@@ -1,15 +1,17 @@
-import { Settings, Clapperboard, Wifi, WifiOff } from "lucide-react"
+import { Settings, Clapperboard, Wifi, WifiOff, LayoutGrid, Film, Library } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Drawer, DrawerContent, DrawerTrigger } from "@/components/ui/dialog"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { SettingsPanel } from "@/components/settings-panel"
 import { CampaignDrawer } from "@/components/campaign-drawer"
 import { AnalyticsDrawer } from "@/components/analytics-drawer"
 import type { AccountStatus, CommandCenter } from "@/lib/types"
 
-const PAGES: [string, string][] = [
-  ["workspace", "Workspace"],
-  ["clips", "My Clips"],
-]
+const PAGES = [
+  ["workspace", "Workspace", LayoutGrid],
+  ["clips", "My Clips", Film],
+  ["library", "Asset Library", Library],
+] as const
 
 export interface DrawerState {
   settings: boolean
@@ -43,16 +45,18 @@ export function Header({
           <span className="text-base font-semibold tracking-tight">Clip Studio</span>
         </a>
         <nav className="flex items-center gap-1" aria-label="Main navigation">
-          {PAGES.map(([id, label]) => (
+          {PAGES.map(([id, label, Icon]) => (
             <a
               key={id}
               href={`#${id}`}
               aria-current={hash === id ? "page" : undefined}
-              className={`rounded-lg px-4 py-2 text-sm font-medium no-underline transition-colors duration-150 ${
-                hash === id ? "bg-panel-raised text-violet-light" : "text-dim hover:bg-panel-raised hover:text-ink"
+              className={`relative flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium no-underline transition-colors duration-150 ${
+                hash === id ? "text-violet-light" : "text-dim hover:bg-panel-raised hover:text-ink"
               }`}
             >
+              <Icon className="size-4" />
               {label}
+              {hash === id && <span className="absolute inset-0 -z-10 rounded-lg bg-panel-raised" aria-hidden />}
             </a>
           ))}
         </nav>
@@ -71,11 +75,16 @@ export function Header({
             )}
           </span>
           <Drawer open={drawers.settings} onOpenChange={drawers.setSettings}>
-            <DrawerTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label="Open settings" title="Settings">
-                <Settings className="size-4.5" />
-              </Button>
-            </DrawerTrigger>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <DrawerTrigger asChild>
+                  <Button variant="ghost" size="icon" aria-label="Open settings">
+                    <Settings className="size-4.5" />
+                  </Button>
+                </DrawerTrigger>
+              </TooltipTrigger>
+              <TooltipContent>Settings</TooltipContent>
+            </Tooltip>
             <DrawerContent title="Settings">
               <SettingsPanel
                 center={center}
@@ -88,16 +97,36 @@ export function Header({
                   drawers.setSettings(false)
                   drawers.setAnalytics(true)
                 }}
+                onOpenLibrary={() => {
+                  drawers.setSettings(false)
+                  location.hash = "library"
+                }}
               />
             </DrawerContent>
           </Drawer>
         </div>
       </div>
       <Drawer open={drawers.campaigns} onOpenChange={drawers.setCampaigns}>
-        <DrawerContent title="Campaign details">{center && <CampaignDrawer campaigns={center.campaigns} />}</DrawerContent>
+        <DrawerContent
+          title="Campaign details"
+          onBack={() => {
+            drawers.setCampaigns(false)
+            drawers.setSettings(true)
+          }}
+        >
+          {center && <CampaignDrawer campaigns={center.campaigns} />}
+        </DrawerContent>
       </Drawer>
       <Drawer open={drawers.analytics} onOpenChange={drawers.setAnalytics}>
-        <DrawerContent title="Analytics & earnings">{center && <AnalyticsDrawer campaigns={center.campaigns} />}</DrawerContent>
+        <DrawerContent
+          title="Analytics & earnings"
+          onBack={() => {
+            drawers.setAnalytics(false)
+            drawers.setSettings(true)
+          }}
+        >
+          {center && <AnalyticsDrawer campaigns={center.campaigns} />}
+        </DrawerContent>
       </Drawer>
     </header>
   )

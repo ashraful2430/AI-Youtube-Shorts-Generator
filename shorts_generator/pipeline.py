@@ -1,13 +1,14 @@
 """End-to-end orchestrator.
 
 Two modes:
-  * mode="api"   (default) — MuAPI does download / transcribe / LLM / autocrop.
-                              Fast, no local deps, pay-per-call.
-  * mode="local"            — yt-dlp + faster-whisper + OpenAI or Gemini + ffmpeg/opencv.
-                              Self-hosted, LLM_PROVIDER selects OpenAI or Gemini.
+  * mode="api"   (default) — legacy paid MuAPI download / transcription / LLM / autocrop.
+                              Unavailable unless campaign lifecycle explicitly authorizes production,
+                              automatic downloads and paid APIs.
+  * mode="local"            — local media tools plus an explicitly authorized reasoning provider.
 """
 from typing import Dict, List, Optional
 
+from compliance import require_download_authorization, require_paid_api_authorization, require_production_authorization
 from .clipper import crop_highlights
 from .downloader import download_youtube
 from .highlights import call_muapi_llm, get_highlights
@@ -20,13 +21,15 @@ def _run_local(
     aspect_ratio: str,
     download_format: str,
     language: Optional[str],
+    campaign: str,
 ) -> Dict:
+    campaign = require_production_authorization(campaign)
     from .local.clipper import crop_highlights_local
     from .local.downloader import download_youtube_local
     from .local.llm import call_local_llm
     from .local.transcriber import transcribe_local
 
-    source_path = download_youtube_local(youtube_url, fmt=download_format)
+    source_path = download_youtube_local(youtube_url, fmt=download_format, campaign=campaign)
 
     transcript = transcribe_local(source_path, language=language)
     if not transcript["segments"]:
@@ -34,7 +37,11 @@ def _run_local(
             "Whisper produced no segments. The video may have no detectable speech."
         )
 
-    highlights_result = get_highlights(transcript, num_clips=num_clips, llm_fn=call_local_llm)
+    highlights_result = get_highlights(
+        transcript,
+        num_clips=num_clips,
+        llm_fn=lambda prompt: call_local_llm(prompt, campaign=campaign),
+    )
     all_highlights: List[Dict] = highlights_result.get("highlights", [])
     if not all_highlights:
         raise RuntimeError("Highlight generator returned zero clips.")
@@ -42,7 +49,7 @@ def _run_local(
     top = sorted(all_highlights, key=lambda h: int(h.get("score", 0)), reverse=True)[:num_clips]
     print(f"[pipeline/local] cropping {len(top)} of {len(all_highlights)} candidates", flush=True)
 
-    shorts = crop_highlights_local(source_path, top, aspect_ratio=aspect_ratio)
+    shorts = crop_highlights_local(source_path, top, aspect_ratio=aspect_ratio, campaign=campaign)
 
     return {
         "mode": "local",
@@ -59,16 +66,23 @@ def _run_api(
     aspect_ratio: str,
     download_format: str,
     language: Optional[str],
+    campaign: str,
 ) -> Dict:
-    source_url = download_youtube(youtube_url, fmt=download_format)
+    campaign = require_download_authorization(campaign)
+    require_paid_api_authorization(campaign)
+    source_url = download_youtube(youtube_url, fmt=download_format, campaign=campaign)
 
-    transcript = transcribe(source_url, language=language)
+    transcript = transcribe(source_url, language=language, campaign=campaign)
     if not transcript["segments"]:
         raise RuntimeError(
             "Whisper produced no segments. The video may have no detectable speech."
         )
 
-    highlights_result = get_highlights(transcript, num_clips=num_clips, llm_fn=call_muapi_llm)
+    highlights_result = get_highlights(
+        transcript,
+        num_clips=num_clips,
+        llm_fn=lambda prompt: call_muapi_llm(prompt, campaign=campaign),
+    )
     all_highlights: List[Dict] = highlights_result.get("highlights", [])
     if not all_highlights:
         raise RuntimeError("Highlight generator returned zero clips.")
@@ -76,7 +90,7 @@ def _run_api(
     top = sorted(all_highlights, key=lambda h: int(h.get("score", 0)), reverse=True)[:num_clips]
     print(f"[pipeline] cropping {len(top)} of {len(all_highlights)} candidates", flush=True)
 
-    shorts = crop_highlights(source_url, top, aspect_ratio=aspect_ratio)
+    shorts = crop_highlights(source_url, top, aspect_ratio=aspect_ratio, campaign=campaign)
 
     return {
         "mode": "api",
@@ -94,6 +108,7 @@ def generate_shorts(
     download_format: str = "720",
     language: Optional[str] = None,
     mode: str = "api",
+    campaign: Optional[str] = None,
 ) -> Dict:
     """Run the full pipeline and return a structured result.
 
@@ -116,8 +131,9 @@ def generate_shorts(
         }
     """
     mode = (mode or "api").lower()
+    campaign = require_production_authorization(campaign)
     if mode == "local":
-        return _run_local(youtube_url, num_clips, aspect_ratio, download_format, language)
+        return _run_local(youtube_url, num_clips, aspect_ratio, download_format, language, campaign)
     if mode == "api":
-        return _run_api(youtube_url, num_clips, aspect_ratio, download_format, language)
+        return _run_api(youtube_url, num_clips, aspect_ratio, download_format, language, campaign)
     raise ValueError(f"Unknown mode: {mode!r}. Use 'api' or 'local'.")
